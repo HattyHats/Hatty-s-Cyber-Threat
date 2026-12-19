@@ -135,13 +135,13 @@
   background: #02050c;
   border: 1px solid rgba(0, 240, 255, 0.2);
   padding: 14px 16px;
-  height: 140px;
-  overflow-y: hidden;
+  min-height: 58px;
   font-family: var(--font-mono);
   font-size: 11px;
   color: #a0d8ef;
   display: flex;
   flex-direction: column;
+  justify-content: center;
   gap: 5px;
   box-shadow: inset 0 0 15px rgba(0, 0, 0, 0.8);
 }
@@ -149,22 +149,12 @@
 .console-line {
   display: flex;
   gap: 10px;
-  opacity: 0;
-  transform: translateY(4px);
-  animation: log-appear 0.25s forwards cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-@keyframes log-appear {
-  to { opacity: 1; transform: translateY(0); }
+  line-height: 1.5;
 }
 
 .console-line .tag-ok {
   color: #00ff9d;
   font-weight: 700;
-}
-
-.console-line .tag-sec {
-  color: var(--color-text-muted);
 }
 
 .console-line .log-text {
@@ -198,11 +188,16 @@
 
 .splash-progress-fill {
   height: 100%;
-  width: 0%;
+  width: 38%;
   background: linear-gradient(90deg, #0088ff, var(--color-cyan), #00ff9d);
   border-radius: 4px;
-  transition: width 0.15s ease;
   box-shadow: 0 0 10px rgba(0, 240, 255, 0.7);
+  animation: splash-indeterminate 1.35s ease-in-out infinite;
+}
+
+@keyframes splash-indeterminate {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(285%); }
 }
 
 /* Launch Button */

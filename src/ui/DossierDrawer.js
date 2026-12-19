@@ -1,8 +1,18 @@
 /**
- * ThreatSphere 3D - Structured Threat Intelligence Dossier Drawer
- * Detailed technical breakdown of threat actors, trajectories, MITRE vectors,
- * CVEs, raw hex payloads, and interactive defense shield countermeasure.
+ * ThreatSphere 3D - Reported Incident Dossier Drawer
+ * Shows only what the public report states: summary, location, source,
+ * timestamps, and verification status.
  */
+
+import {
+  escapeHtml,
+  formatUTCDateTime,
+  locationLabel,
+  safeUrl,
+  translationInfo,
+  translationLabel,
+  typeMeta
+} from './format.js';
 
 export class DossierDrawer {
   /**
@@ -12,7 +22,6 @@ export class DossierDrawer {
   constructor(drawerElement, callbacks = {}) {
     this.drawer = drawerElement;
     this.onFocusGlobe = callbacks.onFocusGlobe || (() => {});
-    this.onDeployShield = callbacks.onDeployShield || (() => {});
     this.onSoundClick = callbacks.onSoundClick || (() => {});
 
     this.currentAttack = null;
@@ -35,19 +44,18 @@ export class DossierDrawer {
       });
     }
 
-    window.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && this.isOpen) {
+    window.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && this.isOpen) {
         this.close();
       }
     });
   }
 
-  open(attack) {
-    this.currentAttack = attack;
+  open(incident) {
+    this.currentAttack = incident;
     this.isOpen = true;
     this.drawer.classList.add('open');
-
-    this._renderDossier(attack);
+    this._renderDossier(incident);
   }
 
   close() {
@@ -55,178 +63,201 @@ export class DossierDrawer {
     this.drawer.classList.remove('open');
   }
 
-  _renderDossier(attack) {
+  _hasUsableLocation(incident) {
+    const location = incident?.location;
+    if (!location) return false;
+    return Number.isFinite(Number(location.lat)) && Number.isFinite(Number(location.lon));
+  }
+
+  _renderDossier(incident) {
     if (!this.contentContainer) return;
 
-    const formattedHex = this._formatHexDump(attack.payload.hexBytes);
+    const meta = typeMeta(incident);
+    const typeLabel = incident.typeLabel || meta.label;
+    const title = incident.title || incident.headline || 'Untitled report';
+    const headline = incident.headline || title;
+    const summary = incident.summary || 'No summary was provided by the source.';
+    const verification = incident.verification || {
+      status: 'reported',
+      label: 'PUBLIC REPORT',
+      note: 'This is a public report. ThreatSphere has not independently verified it.'
+    };
+    const isClaim = verification.status === 'unverified-claim';
+    const source = incident.source || { name: 'Public source', url: null, homepage: null, via: '' };
+    const sourceUrl = safeUrl(source.url);
+    const sourceHome = safeUrl(source.homepage);
+    const sourceDomain = sourceUrl ? new URL(sourceUrl).hostname.replace(/^www\./, '') : 'No link available';
+    const hasLocation = this._hasUsableLocation(incident);
+    const location = incident.location;
+    const locationText = locationLabel(incident);
+
+    const precisionLabels = {
+      city: 'CITY',
+      region: 'REGION',
+      country: 'COUNTRY'
+    };
+
+    const tags = [];
+    if (incident.victim && incident.victim !== title) tags.push(`Victim: ${incident.victim}`);
+    if (incident.group) tags.push(`Claimed by: ${incident.group}`);
+    if (incident.sector) tags.push(`Sector: ${incident.sector}`);
+    if (incident.dataSize) tags.push(`Data size: ${incident.dataSize}`);
+
+    const tInfo = translationInfo(incident);
+    const translationNote = translationLabel(incident);
+    const headlineTranslated = tInfo.fields.headline === 'translated';
+    const headlineFailed = tInfo.fields.headline === 'failed';
+    const failedFieldsNote = tInfo.failedFields.length
+      ? ` Fields not translated: ${tInfo.failedFields.join(', ')}.`
+      : '';
+    const translationDetail = tInfo.partial
+      ? `Some fields could not be translated and remain in the original language.${failedFieldsNote}`
+      : `Machine translation by ${tInfo.provider}.`;
+    const translationBlock = tInfo.translated
+      ? `<div class="translation-note${tInfo.partial ? ' is-warning' : ''}">${escapeHtml(translationNote)} · ${escapeHtml(translationDetail)} Original text is kept in the exported JSON.</div>`
+      : tInfo.untranslated
+        ? `<div class="translation-note is-warning">Translation unavailable. The original source text is shown.${escapeHtml(failedFieldsNote)}</div>`
+        : '';
+    const headlineBlock = headline !== title
+      ? `<div class="banner-headline">SOURCE HEADLINE${headlineTranslated ? ' (TRANSLATED TO ENGLISH)' : headlineFailed ? ' (NOT TRANSLATED · ORIGINAL TEXT)' : ''}: ${escapeHtml(headline)}</div>`
+      : '';
+    const languageValue = tInfo.translated
+      ? `English (${tInfo.partial ? 'partial machine translation' : 'machine translation'} from ${tInfo.languages})`
+      : tInfo.untranslated
+        ? 'Original text shown (translation unavailable)'
+        : 'English';
+
+    const tagsBlock = tags.length > 0
+      ? `<div class="dossier-tags">${tags.map((tag) => `<span class="tag">${escapeHtml(tag)}</span>`).join('')}</div>`
+      : '';
+
+    const locationBlock = hasLocation
+      ? `
+        <div class="trajectory-card target">
+          <div class="card-header">
+            <span class="card-type">REPORTED LOCATION</span>
+            <span class="geo-flag">${escapeHtml(location.countryCode || '--')}</span>
+          </div>
+          <div class="city-name">${escapeHtml(location.place && location.place !== location.country ? location.place : location.country)}</div>
+          ${location.place && location.place !== location.country ? `<div class="country-name">${escapeHtml(location.country)}</div>` : ''}
+          <div class="coord-val">LAT: ${Number(location.lat).toFixed(4)} | LON: ${Number(location.lon).toFixed(4)}</div>
+          <div class="sector-tag">${escapeHtml(precisionLabels[location.precision] || 'APPROXIMATE')} PRECISION</div>
+          <div class="location-note">${escapeHtml(location.note || 'Location stated in the report.')}</div>
+        </div>
+      `
+      : `
+        <div class="trajectory-card missing-location">
+          <div class="card-header">
+            <span class="card-type">REPORTED LOCATION</span>
+            <span class="geo-flag">--</span>
+          </div>
+          <div class="city-name">Location not stated</div>
+          <div class="location-note">This report does not name a place. It is shown in the feed but is not plotted on the globe.</div>
+        </div>
+      `;
+
+    const iocSourceType = source.via && source.via !== source.name
+      ? `${source.name} — ${source.via}`
+      : source.name;
 
     this.contentContainer.innerHTML = `
-      <!-- TOP STATUS BANNER -->
       <div class="dossier-banner">
         <div class="banner-top">
-          <span class="classification-tag">CLASSIFIED // NOFORN</span>
-          <span class="timestamp-tag">${attack.timeFormatted} UTC</span>
+          <span class="classification-tag ${isClaim ? 'claim' : 'reported'}">${escapeHtml(verification.label)}</span>
+          <span class="timestamp-tag">REPORTED ${escapeHtml(formatUTCDateTime(incident.reportedAt))}</span>
         </div>
         <div class="banner-main">
-          <h2 class="threat-id">${attack.id}</h2>
-          <span class="threat-badge ${attack.severityInfo.badgeClass}">${attack.severity}</span>
+          <h2 class="threat-id">${escapeHtml(title)}</h2>
+          <span class="threat-badge ${meta.badgeClass}">${escapeHtml(typeLabel)}</span>
         </div>
         <div class="banner-status">
           <span class="status-pulse"></span>
-          <span class="status-text" id="dossier-status-text">${attack.status}</span>
+          <span class="status-text" id="dossier-status-text">${escapeHtml(verification.label)} · NOT INDEPENDENTLY VERIFIED</span>
         </div>
+        ${translationBlock}
+        ${headlineBlock}
       </div>
 
-      <!-- SECTION: THREAT ACTOR (WHO) -->
       <div class="dossier-section">
         <div class="section-title">
-          <span class="section-icon">👤</span>
-          <h3>THREAT ACTOR [ATTRIBUTION]</h3>
+          <span class="section-icon">📝</span>
+          <h3>WHAT WAS REPORTED</h3>
         </div>
-        <div class="actor-card">
-          <div class="actor-name">${attack.actor.name}</div>
-          <div class="actor-meta-grid">
-            <div class="meta-item">
-              <span class="label">STATE ALLEGIANCE</span>
-              <span class="val">${attack.actor.allegiance}</span>
-            </div>
-            <div class="meta-item">
-              <span class="label">MOTIVATION</span>
-              <span class="val">${attack.actor.motivation}</span>
-            </div>
-            <div class="meta-item">
-              <span class="label">ATTRIBUTION CONFIDENCE</span>
-              <span class="val confidence-val">${attack.actor.confidence}</span>
-            </div>
-            <div class="meta-item">
-              <span class="label">KNOWN ALIASES</span>
-              <span class="val">${attack.actor.aliases.join(', ')}</span>
-            </div>
-          </div>
-          <div class="actor-signature">
-            <span class="label">SIGNATURE TOOLS & IMPLANTS</span>
-            <div class="sig-val">${attack.actor.signature}</div>
-          </div>
+        <div class="dossier-summary-box">
+          <p class="dossier-summary">${escapeHtml(summary)}</p>
+          ${tagsBlock}
         </div>
       </div>
 
-      <!-- SECTION: TRAJECTORY & TELEMETRY (WHERE) -->
       <div class="dossier-section">
         <div class="section-title">
           <span class="section-icon">🌐</span>
-          <h3>TELEMETRY & TRAJECTORY</h3>
+          <h3>WHERE</h3>
         </div>
-        <div class="trajectory-grid">
-          <!-- ORIGIN -->
-          <div class="trajectory-card origin">
-            <div class="card-header">
-              <span class="card-type">INCURSION SOURCE</span>
-              <span class="geo-flag">${attack.origin.code}</span>
-            </div>
-            <div class="city-name">${attack.origin.name}</div>
-            <div class="country-name">${attack.origin.country}</div>
-            <div class="coord-val">LAT: ${attack.origin.lat.toFixed(4)} | LON: ${attack.origin.lon.toFixed(4)}</div>
-            <div class="ip-row">
-              <span class="ip-label">IP:</span> <code>${attack.origin.ip}</code>
-            </div>
-            <div class="asn-row">
-              <span class="asn-label">ASN:</span> <code>${attack.origin.asn}</code>
-            </div>
-          </div>
-
-          <!-- VECTOR ARROW -->
-          <div class="trajectory-vector">
-            <div class="dist-km">${attack.distanceKm.toLocaleString()} KM</div>
-            <div class="vector-line">➜</div>
-            <div class="bandwidth-val">${attack.payload.bandwidth}</div>
-          </div>
-
-          <!-- TARGET -->
-          <div class="trajectory-card target" id="dossier-target-card">
-            <div class="card-header">
-              <span class="card-type">TARGET INFRASTRUCTURE</span>
-              <span class="geo-flag">${attack.target.code}</span>
-            </div>
-            <div class="city-name">${attack.target.name}</div>
-            <div class="country-name">${attack.target.country}</div>
-            <div class="coord-val">LAT: ${attack.target.lat.toFixed(4)} | LON: ${attack.target.lon.toFixed(4)}</div>
-            <div class="ip-row">
-              <span class="ip-label">IP:</span> <code>${attack.target.ip}</code>
-            </div>
-            <div class="asn-row">
-              <span class="asn-label">ASN:</span> <code>${attack.target.asn}</code>
-            </div>
-            <div class="sector-tag">${attack.target.sector}</div>
-          </div>
-        </div>
+        ${locationBlock}
       </div>
 
-      <!-- SECTION: ATTACK VECTOR & MITRE ATT&CK (WHAT) -->
       <div class="dossier-section">
         <div class="section-title">
-          <span class="section-icon">⚡</span>
-          <h3>ATTACK VECTOR & MITRE ATT&CK</h3>
+          <span class="section-icon">🔎</span>
+          <h3>SOURCE & VERIFICATION</h3>
         </div>
-        <div class="vector-card">
-          <div class="vector-header">
-            <span class="vector-name">${attack.vector.name}</span>
-            <span class="mitre-tag">${attack.vector.mitreId}</span>
+        <div class="actor-card">
+          <div class="actor-name">${escapeHtml(source.name)}</div>
+          <div class="actor-meta-grid">
+            <div class="meta-item">
+              <span class="label">REPORTED BY</span>
+              <span class="val">${escapeHtml(iocSourceType)}</span>
+            </div>
+            <div class="meta-item">
+              <span class="label">REPORTED AT</span>
+              <span class="val">${escapeHtml(formatUTCDateTime(incident.reportedAt))}</span>
+            </div>
+            <div class="meta-item">
+              <span class="label">FIRST SEEN BY TRACKER</span>
+              <span class="val">${escapeHtml(formatUTCDateTime(incident.firstSeenAt))}</span>
+            </div>
+            <div class="meta-item">
+              <span class="label">VERIFICATION STATUS</span>
+              <span class="val confidence-val">${escapeHtml(verification.label)}</span>
+            </div>
+            <div class="meta-item">
+              <span class="label">LANGUAGE</span>
+              <span class="val">${escapeHtml(languageValue)}</span>
+            </div>
           </div>
-          <div class="mitre-tactic">TACTIC: ${attack.vector.mitreTactic}</div>
-          <p class="vector-desc">${attack.vector.description}</p>
-        </div>
-      </div>
-
-      <!-- SECTION: CVE EXPLOITATION (VULNERABILITY) -->
-      <div class="dossier-section">
-        <div class="section-title">
-          <span class="section-icon">🛡️</span>
-          <h3>EXPLOITED VULNERABILITY</h3>
-        </div>
-        <div class="cve-card">
-          <div class="cve-header">
-            <span class="cve-id">${attack.cve.id}</span>
-            <span class="cvss-score">CVSS ${attack.cve.cvss}</span>
+          <div class="actor-signature">
+            <span class="label">VERIFICATION NOTE</span>
+            <div class="sig-val">${escapeHtml(verification.note)}</div>
           </div>
-          <div class="cve-product">${attack.cve.vendor} // ${attack.cve.product}</div>
-          <p class="cve-desc">${attack.cve.desc}</p>
         </div>
       </div>
 
-      <!-- SECTION: RAW PACKET HEX DUMP -->
       <div class="dossier-section">
         <div class="section-title">
-          <span class="section-icon">🔍</span>
-          <h3>PAYLOAD PACKET INSPECTOR</h3>
+          <span class="section-icon">🔗</span>
+          <h3>ORIGINAL REPORT</h3>
         </div>
-        <div class="hex-viewer">
-          <div class="hex-title">${attack.payload.title}</div>
-          <div class="hex-meta">PACKET RATE: ${attack.payload.packetRate} | BANDWIDTH: ${attack.payload.bandwidth}</div>
-          <pre class="hex-pre"><code>${formattedHex}</code></pre>
-        </div>
-      </div>
-
-      <!-- SECTION: RECOMMENDED MITIGATION -->
-      <div class="dossier-section">
-        <div class="section-title">
-          <span class="section-icon">🚨</span>
-          <h3>AUTOMATED COUNTERMEASURE</h3>
-        </div>
-        <div class="mitigation-box">
-          <div class="mitigation-text">${attack.mitigation}</div>
+        <div class="source-link-box">
+          <div class="source-url">${escapeHtml(sourceDomain)}</div>
+          ${sourceUrl
+            ? `<a class="source-link" href="${escapeHtml(sourceUrl)}" target="_blank" rel="noopener noreferrer">OPEN ORIGINAL REPORT ↗</a>`
+            : '<span class="source-link unavailable">NO SOURCE LINK AVAILABLE</span>'}
+          ${sourceHome && sourceHome !== sourceUrl
+            ? `<a class="source-home-link" href="${escapeHtml(sourceHome)}" target="_blank" rel="noopener noreferrer">SOURCE HOME ↗</a>`
+            : ''}
         </div>
       </div>
 
-      <!-- ACTION BUTTONS -->
       <div class="dossier-actions">
-        <button class="btn btn-focus" id="btn-focus-globe">
+        <button class="btn btn-focus" id="btn-focus-globe" ${hasLocation ? '' : 'disabled'}>
           <span class="btn-icon">🎯</span> FOCUS GLOBE
         </button>
-        <button class="btn btn-shield" id="btn-deploy-shield">
-          <span class="btn-icon">🛡️</span> DEPLOY SHIELD
-        </button>
-        <button class="btn btn-copy" id="btn-copy-iocs">
-          <span class="btn-icon">📋</span> COPY IOCs
+        ${sourceUrl
+          ? `<a class="btn btn-source" href="${escapeHtml(sourceUrl)}" target="_blank" rel="noopener noreferrer"><span class="btn-icon">↗</span> OPEN REPORT</a>`
+          : ''}
+        <button class="btn btn-copy" id="btn-copy-summary">
+          <span class="btn-icon">📋</span> COPY SUMMARY
         </button>
         <button class="btn btn-export" id="btn-export-json">
           <span class="btn-icon">💾</span> EXPORT JSON
@@ -234,57 +265,47 @@ export class DossierDrawer {
       </div>
     `;
 
-    this._bindActionButtons(attack);
+    this._bindActionButtons(incident, hasLocation, locationText);
   }
 
-  _bindActionButtons(attack) {
+  _bindActionButtons(incident, hasLocation, locationText) {
     const focusBtn = this.drawer.querySelector('#btn-focus-globe');
     if (focusBtn) {
       focusBtn.addEventListener('click', () => {
+        if (!hasLocation) return;
         this.onSoundClick();
-        this.onFocusGlobe(attack.target.lat, attack.target.lon);
+        this.onFocusGlobe(incident.location.lat, incident.location.lon);
       });
     }
 
-    const shieldBtn = this.drawer.querySelector('#btn-deploy-shield');
-    if (shieldBtn) {
-      shieldBtn.addEventListener('click', () => {
-        this.onSoundClick();
-        // Deploy shield on globe
-        this.onDeployShield(attack.target.lat, attack.target.lon);
-
-        // Update status in UI
-        const statusEl = this.drawer.querySelector('#dossier-status-text');
-        if (statusEl) {
-          statusEl.textContent = 'DEFENSIVE SHIELD ACTIVE // INCIDENT MITIGATED';
-          statusEl.style.color = '#00ff9d';
-        }
-
-        shieldBtn.innerHTML = '<span class="btn-icon">✓</span> SHIELD DEPLOYED';
-        shieldBtn.style.background = '#00ff9d';
-        shieldBtn.style.color = '#000000';
-      });
-    }
-
-    const copyBtn = this.drawer.querySelector('#btn-copy-iocs');
+    const copyBtn = this.drawer.querySelector('#btn-copy-summary');
     if (copyBtn) {
-      copyBtn.addEventListener('click', () => {
+      copyBtn.addEventListener('click', async () => {
         this.onSoundClick();
-        const iocData = `THREATSPHERE IOC REPORT:
-Incident ID: ${attack.id}
-Source: ${attack.realSource || 'CTI Feed'}
-Origin IP: ${attack.origin.ip} (ASN: ${attack.origin.asn}, ${attack.origin.name})
-Target IP: ${attack.target.ip} (ASN: ${attack.target.asn}, ${attack.target.name})
-CVE: ${attack.cve.id} (CVSS: ${attack.cve.cvss})
-Vector: ${attack.vector.name} (${attack.vector.mitreId})
-Timestamp: ${attack.timestamp}`;
+        const sourceUrl = safeUrl(incident.source?.url);
+        const lines = [
+          'ThreatSphere 3D - Reported incident',
+          `Type: ${incident.typeLabel || 'PUBLIC REPORT'}`,
+          `Title: ${incident.title || incident.headline || 'Untitled'}`,
+          incident.headline && incident.headline !== incident.title ? `Source headline: ${incident.headline}` : null,
+          incident.victim && incident.victim !== incident.title ? `Victim: ${incident.victim}` : null,
+          incident.group ? `Claimed by: ${incident.group}` : null,
+          `Location: ${locationText}${incident.location?.precision ? ` (${incident.location.precision} precision)` : ''}`,
+          `Reported: ${formatUTCDateTime(incident.reportedAt)}`,
+          `First seen: ${formatUTCDateTime(incident.firstSeenAt)}`,
+          `Source: ${incident.source?.name || 'Public source'}${sourceUrl ? ` — ${sourceUrl}` : ''}`,
+          `Verification: ${incident.verification?.label || 'PUBLIC REPORT'} — ${incident.verification?.note || 'Not independently verified.'}`,
+          tInfo.translated || tInfo.untranslated ? `Language: ${languageValue}` : null,
+          `Summary: ${incident.summary || 'No summary provided.'}`
+        ].filter(Boolean);
 
-        navigator.clipboard.writeText(iocData).then(() => {
-          copyBtn.innerHTML = '<span class="btn-icon">✓</span> COPIED!';
-          setTimeout(() => {
-            copyBtn.innerHTML = '<span class="btn-icon">📋</span> COPY IOCs';
-          }, 2000);
-        });
+        const ok = await this._copyText(lines.join('\n'));
+        copyBtn.innerHTML = ok
+          ? '<span class="btn-icon">✓</span> COPIED!'
+          : '<span class="btn-icon">!</span> COPY FAILED';
+        setTimeout(() => {
+          copyBtn.innerHTML = '<span class="btn-icon">📋</span> COPY SUMMARY';
+        }, 2000);
       });
     }
 
@@ -292,42 +313,44 @@ Timestamp: ${attack.timestamp}`;
     if (exportBtn) {
       exportBtn.addEventListener('click', () => {
         this.onSoundClick();
-        const jsonStr = JSON.stringify(attack, null, 2);
+        const jsonStr = JSON.stringify(incident, null, 2);
         const blob = new Blob([jsonStr], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `ThreatSphere_${attack.id}.json`;
-        a.click();
-        URL.revokeObjectURL(url);
+        const anchor = document.createElement('a');
+        const safeId = String(incident.id || 'incident').replace(/[^a-zA-Z0-9_-]/g, '_');
+        anchor.href = url;
+        anchor.download = `ThreatSphere_${safeId}.json`;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
       });
     }
   }
 
-  _formatHexDump(hexBytes) {
-    const clean = hexBytes.replace(/\s+/g, '');
-    let result = '';
-
-    for (let i = 0; i < clean.length; i += 32) {
-      const offset = (i / 2).toString(16).padStart(4, '0');
-      const chunk = clean.substring(i, i + 32);
-
-      let hexPart = '';
-      let asciiPart = '';
-
-      for (let j = 0; j < chunk.length; j += 2) {
-        const byteHex = chunk.substring(j, j + 2);
-        hexPart += byteHex + ' ';
-        if (j === 14) hexPart += ' ';
-
-        const charCode = parseInt(byteHex, 16);
-        asciiPart += (charCode >= 32 && charCode <= 126) ? String.fromCharCode(charCode) : '.';
+  async _copyText(text) {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
       }
-
-      hexPart = hexPart.padEnd(50, ' ');
-      result += `${offset}  ${hexPart} |${asciiPart}|\n`;
+    } catch {
+      // Fall through to the legacy path.
     }
 
-    return result.trim();
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      const ok = document.execCommand('copy');
+      textarea.remove();
+      return ok;
+    } catch {
+      return false;
+    }
   }
 }

@@ -1,7 +1,21 @@
 /**
- * ThreatSphere 3D - Live Real-Time Telemetry Feed Controller
- * Auto-scrolling feed, cross-filtering triggers, severity badges, and search filtering.
+ * ThreatSphere 3D - Reported Incident Feed
+ * Newest reports first, type filters, search, pause buffer, and safe rendering.
  */
+
+import {
+  escapeHtml,
+  formatRelativeTime,
+  formatShortUTC,
+  formatUTCDateTime,
+  locationLabel,
+  translationInfo,
+  translationLabel,
+  typeMeta
+} from './format.js';
+
+const MAX_STORED_ITEMS = 1000;
+const MAX_RENDERED_ITEMS = 80;
 
 export class TelemetryFeed {
   /**
@@ -12,187 +26,347 @@ export class TelemetryFeed {
     this.container = feedContainer;
     this.listElement = feedContainer.querySelector('.feed-list');
     this.searchInput = feedContainer.querySelector('.feed-search-input');
-    this.severityFilterGroup = feedContainer.querySelector('.filter-group');
+    this.filterGroup = feedContainer.querySelector('.filter-group');
     this.pauseBtn = feedContainer.querySelector('.feed-pause-btn');
+    this.coverageEl = feedContainer.querySelector('.feed-coverage');
 
     this.onSelectAttack = callbacks.onSelectAttack || (() => {});
     this.onSoundClick = callbacks.onSoundClick || (() => {});
 
-    this.attacks = [];
-    this.selectedAttackId = null;
+    this.incidents = [];
+    this.selectedIncidentId = null;
     this.activeFilter = 'ALL';
     this.searchQuery = '';
     this.isPaused = false;
+    this.pendingCount = 0;
     this.autoScroll = true;
 
     this._initListeners();
+    this._startClockRefresh();
   }
 
   _initListeners() {
-    // Search input
     if (this.searchInput) {
-      this.searchInput.addEventListener('input', (e) => {
-        this.searchQuery = e.target.value.toLowerCase().trim();
+      this.searchInput.addEventListener('input', (event) => {
+        this.searchQuery = event.target.value.toLowerCase().trim();
         this._renderFilteredList();
       });
     }
 
-    // Severity filter buttons
-    if (this.severityFilterGroup) {
-      this.severityFilterGroup.addEventListener('click', (e) => {
-        const btn = e.target.closest('.filter-chip');
-        if (!btn) return;
+    if (this.filterGroup) {
+      this.filterGroup.addEventListener('click', (event) => {
+        const button = event.target.closest('.filter-chip');
+        if (!button) return;
 
         this.onSoundClick();
-        this.severityFilterGroup.querySelectorAll('.filter-chip').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-
-        this.activeFilter = btn.dataset.severity || 'ALL';
+        for (const chip of this.filterGroup.querySelectorAll('.filter-chip')) {
+          chip.classList.toggle('active', chip === button);
+        }
+        this.activeFilter = button.dataset.filter || 'ALL';
         this._renderFilteredList();
       });
     }
 
-    // Pause button
     if (this.pauseBtn) {
       this.pauseBtn.addEventListener('click', () => {
         this.onSoundClick();
         this.isPaused = !this.isPaused;
-        this.pauseBtn.innerHTML = this.isPaused
-          ? '<span class="icon">▶</span> RESUME FEED'
-          : '<span class="icon">⏸</span> PAUSE FEED';
-        this.pauseBtn.classList.toggle('paused', this.isPaused);
+        if (!this.isPaused) {
+          this.pendingCount = 0;
+          this.autoScroll = true;
+          this._renderFilteredList();
+          if (this.listElement) this.listElement.scrollTop = 0;
+        }
+        this._updatePauseButton();
       });
     }
 
-    // Detect user manual scroll to disable/enable autoscroll
     if (this.listElement) {
       this.listElement.addEventListener('scroll', () => {
-        const isNearTop = this.listElement.scrollTop < 60;
-        this.autoScroll = isNearTop;
+        this.autoScroll = this.listElement.scrollTop < 40;
       });
     }
+  }
+
+  _startClockRefresh() {
+    setInterval(() => {
+      if (!this.listElement) return;
+      const now = Date.now();
+      for (const el of this.listElement.querySelectorAll('.feed-time[data-timestamp]')) {
+        el.textContent = formatRelativeTime(el.dataset.timestamp, now);
+      }
+    }, 30_000);
+  }
+
+  _updatePauseButton() {
+    if (!this.pauseBtn) return;
+    if (this.isPaused) {
+      const pending = this.pendingCount > 0 ? ` (${this.pendingCount} NEW)` : '';
+      this.pauseBtn.innerHTML = `<span class="icon">▶</span> RESUME${pending}`;
+      this.pauseBtn.classList.add('paused');
+    } else {
+      this.pauseBtn.innerHTML = '<span class="icon">⏸</span> PAUSE FEED';
+      this.pauseBtn.classList.remove('paused');
+    }
+  }
+
+  _sortIncidents() {
+    this.incidents.sort((a, b) => new Date(b.reportedAt) - new Date(a.reportedAt));
+  }
+
+  setIncidents(incidents) {
+    this.incidents = Array.isArray(incidents) ? [...incidents] : [];
+    this._sortIncidents();
+    if (this.incidents.length > MAX_STORED_ITEMS) {
+      this.incidents.length = MAX_STORED_ITEMS;
+    }
+    this.pendingCount = 0;
+    this._updatePauseButton();
+    this._renderFilteredList();
   }
 
   /**
-   * Appends a new attack incident to the feed
-   * @param {object} attack
+   * Adds a newly received report in reported-time order. While paused, the
+   * report is stored and the button shows how many new reports are waiting.
    */
-  pushAttack(attack) {
-    if (this.isPaused) return;
+  pushIncident(incident) {
+    if (!incident?.id) return;
+    if (this.incidents.some((item) => item.id === incident.id)) return;
 
-    this.attacks.unshift(attack);
-    if (this.attacks.length > 120) {
-      this.attacks.pop();
+    this.incidents.push(incident);
+    this._sortIncidents();
+    if (this.incidents.length > MAX_STORED_ITEMS) {
+      this.incidents.length = MAX_STORED_ITEMS;
     }
 
-    // Only render if it matches current filters
-    if (this._matchesFilter(attack)) {
-      const itemEl = this._createItemElement(attack);
+    if (this.isPaused) {
+      this.pendingCount += 1;
+      this._updatePauseButton();
+      return;
+    }
 
-      if (this.listElement.firstChild) {
-        this.listElement.insertBefore(itemEl, this.listElement.firstChild);
-      } else {
-        this.listElement.appendChild(itemEl);
-      }
+    if (!this.listElement) return;
+    if (!this._matchesFilter(incident)) {
+      this._renderFilteredList();
+      return;
+    }
 
-      // Keep DOM clean
-      while (this.listElement.children.length > 80) {
-        this.listElement.removeChild(this.listElement.lastChild);
-      }
+    const previousScrollTop = this.listElement.scrollTop;
+    const shouldStickTop = this.autoScroll;
+    this._renderFilteredList(incident.id);
+    this.listElement.scrollTop = shouldStickTop ? 0 : previousScrollTop;
 
-      if (this.autoScroll) {
-        this.listElement.scrollTop = 0;
-      }
+    const freshEl = this._findItemElement(incident.id);
+    if (freshEl) {
+      setTimeout(() => freshEl.classList.remove('is-new'), 3200);
     }
   }
 
-  _matchesFilter(attack) {
-    // Severity check
-    if (this.activeFilter !== 'ALL' && attack.severity !== this.activeFilter) {
+  _matchesFilter(incident) {
+    if (this.activeFilter !== 'ALL' && incident.kindGroup !== this.activeFilter) {
       return false;
     }
 
-    // Search query check
     if (this.searchQuery) {
-      const q = this.searchQuery;
-      const match =
-        attack.id.toLowerCase().includes(q) ||
-        attack.actor.name.toLowerCase().includes(q) ||
-        attack.origin.name.toLowerCase().includes(q) ||
-        attack.target.name.toLowerCase().includes(q) ||
-        attack.vector.name.toLowerCase().includes(q) ||
-        attack.cve.id.toLowerCase().includes(q);
-
-      if (!match) return false;
+      const haystack = [
+        incident.title,
+        incident.headline,
+        incident.summary,
+        incident.victim,
+        incident.group,
+        incident.sector,
+        incident.typeLabel,
+        incident.kindGroup,
+        incident.country,
+        incident.countryCode,
+        incident.location?.place,
+        incident.location?.country,
+        incident.source?.name,
+        incident.verification?.label,
+        incident.original?.title,
+        incident.original?.headline,
+        incident.original?.summary,
+        incident.original?.victim,
+        incident.translation?.sourceLanguageNames?.join(' ')
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      if (!haystack.includes(this.searchQuery)) return false;
     }
 
     return true;
   }
 
-  _createItemElement(attack) {
+  _createItemElement(incident, fresh = false) {
+    const meta = typeMeta(incident);
     const div = document.createElement('div');
-    div.className = `feed-item ${attack.severityInfo.badgeClass} ${attack.id === this.selectedAttackId ? 'selected' : ''}`;
-    div.dataset.id = attack.id;
+    div.className = `feed-item ${meta.badgeClass} ${incident.id === this.selectedIncidentId ? 'selected' : ''}${fresh ? ' is-new' : ''}`;
+    div.dataset.id = incident.id;
+
+    const title = incident.title || incident.headline || 'Untitled report';
+    const showSubtitle = incident.headline && incident.headline !== title;
+    const location = locationLabel(incident);
+    const countryCode = incident.countryCode ? `[${incident.countryCode}]` : '[--]';
+    const sourceName = incident.source?.name || 'Public source';
+    const detail = incident.group
+      ? `Claimed by ${incident.group}`
+      : incident.victim
+        ? `Victim: ${incident.victim}`
+        : incident.sector
+          ? `Sector: ${incident.sector}`
+          : '';
+    const verificationLabel = incident.verification?.label || 'PUBLIC REPORT';
+    const tInfo = translationInfo(incident);
+    const failedFieldsText = tInfo.failedFields.length ? ` · not translated: ${tInfo.failedFields.join(', ')}` : '';
+    const translationTag = tInfo.untranslated
+      ? `<span class="feed-translated is-warning" title="Machine translation failed; original text shown">UNTRANSLATED</span>`
+      : tInfo.partial
+        ? `<span class="feed-translated is-warning" title="${escapeHtml(`${translationLabel(incident)}${failedFieldsText}`)}">PART TRANSLATED</span>`
+        : tInfo.translated
+          ? `<span class="feed-translated" title="${escapeHtml(`${translationLabel(incident)} · machine translation`)}">TRANSLATED</span>`
+          : '';
 
     div.innerHTML = `
       <div class="feed-item-top">
-        <span class="feed-badge ${attack.severityInfo.badgeClass}">${attack.severity}</span>
-        <span class="feed-id">${attack.id}</span>
-        <span class="feed-time">${attack.timeFormatted}</span>
+        <span class="feed-badge ${meta.badgeClass}">${escapeHtml(incident.typeLabel || meta.label)}</span>
+        <span class="feed-source">${escapeHtml(sourceName)}</span>
+        ${translationTag}
+        <span class="feed-time" data-timestamp="${escapeHtml(incident.reportedAt)}" title="${escapeHtml(formatUTCDateTime(incident.reportedAt))}">${escapeHtml(formatRelativeTime(incident.reportedAt))}</span>
       </div>
+      <div class="feed-title">${escapeHtml(title)}</div>
+      ${showSubtitle ? `<div class="feed-subtitle">${escapeHtml(incident.headline)}</div>` : ''}
       <div class="feed-route">
-        <span class="feed-origin">${attack.origin.name.split(',')[0]} <span class="flag">[${attack.origin.code}]</span></span>
-        <span class="feed-arrow">➔</span>
-        <span class="feed-target">${attack.target.name.split(',')[0]} <span class="flag">[${attack.target.code}]</span></span>
+        <span class="feed-location">${escapeHtml(location)}</span>
+        <span class="flag">${escapeHtml(countryCode)}</span>
       </div>
       <div class="feed-meta">
-        <span class="feed-actor">${attack.actor.name}</span>
-        <span class="feed-vector">${attack.vector.name}</span>
+        <span class="feed-actor">${escapeHtml(detail)}</span>
+        <span class="feed-vector ${incident.verification?.status === 'unverified-claim' ? 'claim' : ''}">${escapeHtml(verificationLabel)}</span>
       </div>
     `;
 
     div.addEventListener('click', () => {
       this.onSoundClick();
-      this.highlightItem(attack.id);
-      this.onSelectAttack(attack);
+      this.highlightItem(incident.id);
+      this.onSelectAttack(incident);
     });
 
     return div;
   }
 
-  _renderFilteredList() {
+  _updateCoverage(shown, matched) {
+    if (!this.coverageEl) return;
+    const total = this.incidents.length;
+    let text;
+
+    const matchWord = (count) => `${count} ${count === 1 ? 'MATCH' : 'MATCHES'}`;
+    const reportWord = (count) => `${count} ${count === 1 ? 'REPORT' : 'REPORTS'}`;
+
+    if (total === 0) {
+      text = 'NO REPORTS LOADED';
+    } else if (matched === 0) {
+      text = `0 MATCHES · ${total} TRACKED`;
+    } else if (matched !== total) {
+      text = shown < matched
+        ? `SHOWING ${shown} OF ${matchWord(matched)} · ${total} TRACKED`
+        : `${matchWord(matched)} · ${total} TRACKED`;
+    } else {
+      text = shown < total
+        ? `SHOWING ${shown} OF ${reportWord(total)} · SEARCH ALL`
+        : `${reportWord(total)} LOADED`;
+    }
+
+    this.coverageEl.textContent = text;
+  }
+
+  _renderFilteredList(freshId = null) {
     if (!this.listElement) return;
 
     this.listElement.innerHTML = '';
-    const filtered = this.attacks.filter(a => this._matchesFilter(a));
+    const filtered = this.incidents.filter((incident) => this._matchesFilter(incident));
 
     if (filtered.length === 0) {
-      this.listElement.innerHTML = `<div class="feed-empty">NO INCIDENTS MATCHING CRITERIA</div>`;
+      const empty = document.createElement('div');
+      empty.className = 'feed-empty';
+      empty.textContent = this.incidents.length === 0
+        ? 'WAITING FOR REPORTED INCIDENTS…'
+        : 'NO REPORTS MATCH THESE FILTERS.';
+      this.listElement.appendChild(empty);
+      this._updateCoverage(0, 0);
       return;
     }
 
+    const shown = filtered.slice(0, MAX_RENDERED_ITEMS);
     const fragment = document.createDocumentFragment();
-    for (let i = 0; i < Math.min(filtered.length, 60); i++) {
-      fragment.appendChild(this._createItemElement(filtered[i]));
+    for (const incident of shown) {
+      fragment.appendChild(this._createItemElement(incident, incident.id === freshId));
     }
     this.listElement.appendChild(fragment);
+    this._updateCoverage(shown.length, filtered.length);
   }
 
   /**
-   * Highlights a specific attack row
-   * @param {string} attackId
+   * Makes sure a selected incident is visible, clearing filters if needed.
    */
-  highlightItem(attackId) {
-    this.selectedAttackId = attackId;
+  revealIncident(incident) {
+    if (!incident?.id) return;
+
+    if (!this.incidents.some((item) => item.id === incident.id)) {
+      this.incidents.push(incident);
+      this._sortIncidents();
+      if (this.incidents.length > MAX_STORED_ITEMS) {
+        this.incidents.length = MAX_STORED_ITEMS;
+      }
+    }
+
+    let needsRender = false;
+    if (this.isPaused) {
+      this.isPaused = false;
+      this.pendingCount = 0;
+      this._updatePauseButton();
+      needsRender = true;
+    }
+
+    if (!this._matchesFilter(incident)) {
+      this.activeFilter = 'ALL';
+      this.searchQuery = '';
+      if (this.searchInput) this.searchInput.value = '';
+      if (this.filterGroup) {
+        for (const chip of this.filterGroup.querySelectorAll('.filter-chip')) {
+          chip.classList.toggle('active', chip.dataset.filter === 'ALL');
+        }
+      }
+      needsRender = true;
+    }
+
+    if (needsRender || !this._findItemElement(incident.id)) {
+      this._renderFilteredList();
+    }
+
+    this.autoScroll = true;
+    this.highlightItem(incident.id);
+  }
+
+  _findItemElement(incidentId) {
+    if (!this.listElement) return null;
+    for (const el of this.listElement.querySelectorAll('.feed-item')) {
+      if (el.dataset.id === incidentId) return el;
+    }
+    return null;
+  }
+
+  highlightItem(incidentId) {
+    this.selectedIncidentId = incidentId;
+    if (!this.listElement) return;
 
     const items = this.listElement.querySelectorAll('.feed-item');
-    items.forEach(el => {
-      if (el.dataset.id === attackId) {
-        el.classList.add('selected');
+    for (const el of items) {
+      const isSelected = el.dataset.id === incidentId;
+      el.classList.toggle('selected', isSelected);
+      if (isSelected) {
         el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      } else {
-        el.classList.remove('selected');
       }
-    });
+    }
   }
 }

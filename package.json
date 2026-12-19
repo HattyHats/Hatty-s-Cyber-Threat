@@ -1,0 +1,12 @@
+{
+  "name": "threatsphere-3d",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Reported cyber incident tracker with a real-time 3D globe.",
+  "scripts": {
+    "start": "bun server.mjs",
+    "start:node": "node server.mjs",
+    "test": "bun tests/run.mjs"
+  }
+}

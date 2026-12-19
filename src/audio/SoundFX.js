@@ -11,13 +11,29 @@ export class SoundFX {
     this.droneOsc = null;
     this.droneGain = null;
 
-    // Default muted until user interacts or un-mutes
-    this.isMuted = localStorage.getItem('threatsphere_muted') === 'true';
+    // Default sound is on, but the browser only allows audio after a user gesture.
+    this.isMuted = this._readMuted();
     this.isInitialized = false;
 
     // Volume configuration
     this.masterVolume = 0.28;
     this.droneVolume = 0.035;
+  }
+
+  _readMuted() {
+    try {
+      return localStorage.getItem('threatsphere_muted') === 'true';
+    } catch {
+      return false;
+    }
+  }
+
+  _writeMuted() {
+    try {
+      localStorage.setItem('threatsphere_muted', String(this.isMuted));
+    } catch {
+      // Storage may be disabled; the mute toggle still works for this session.
+    }
   }
 
   /**
@@ -82,7 +98,7 @@ export class SoundFX {
   toggleMute(forceState) {
     this.initContext();
     this.isMuted = forceState !== undefined ? forceState : !this.isMuted;
-    localStorage.setItem('threatsphere_muted', this.isMuted);
+    this._writeMuted();
 
     if (this.masterGain && this.ctx) {
       const targetGain = this.isMuted ? 0 : this.masterVolume;
@@ -132,93 +148,7 @@ export class SoundFX {
   }
 
   /**
-   * Synthesizes impact thud and shockwave acoustics
-   * @param {string} severity
-   */
-  playImpact(severity = 'MEDIUM') {
-    if (this.isMuted || !this.ctx) return;
-    this.initContext();
-
-    const t = this.ctx.currentTime;
-
-    // Sub-bass thud oscillator
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-
-    let startFreq = 160;
-    let endFreq = 45;
-    let vol = 0.16;
-    let duration = 0.35;
-
-    if (severity === 'CRITICAL') {
-      startFreq = 95;
-      endFreq = 28;
-      vol = 0.28;
-      duration = 0.55;
-      this.playAlert();
-    } else if (severity === 'HIGH') {
-      startFreq = 130;
-      endFreq = 38;
-      vol = 0.20;
-      duration = 0.4;
-    } else if (severity === 'LOW') {
-      startFreq = 220;
-      endFreq = 70;
-      vol = 0.08;
-      duration = 0.2;
-    }
-
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(startFreq, t);
-    osc.frequency.exponentialRampToValueAtTime(endFreq, t + duration);
-
-    gain.gain.setValueAtTime(vol, t);
-    gain.gain.exponentialRampToValueAtTime(0.001, t + duration);
-
-    osc.connect(gain);
-    gain.connect(this.masterGain);
-
-    osc.start(t);
-    osc.stop(t + duration + 0.02);
-
-    // Add a quick snappy noise click for attack transient
-    this._playNoiseTransient(t, 0.04, vol * 0.5);
-  }
-
-  _playNoiseTransient(t, duration, volume) {
-    try {
-      const bufferSize = this.ctx.sampleRate * duration;
-      const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
-      const data = buffer.getChannelData(0);
-      for (let i = 0; i < bufferSize; i++) {
-        data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (bufferSize * 0.3));
-      }
-
-      const noise = this.ctx.createBufferSource();
-      noise.buffer = buffer;
-
-      const filter = this.ctx.createBiquadFilter();
-      filter.type = 'bandpass';
-      filter.frequency.setValueAtTime(2400, t);
-      filter.Q.setValueAtTime(3.0, t);
-
-      const gain = this.ctx.createGain();
-      gain.gain.setValueAtTime(volume, t);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t + duration);
-
-      noise.connect(filter);
-      filter.connect(gain);
-      gain.connect(this.masterGain);
-
-      noise.start(t);
-      noise.stop(t + duration);
-    } catch (e) {
-      // Noise buffer failure fallback
-    }
-  }
-
-  /**
-   * Dual-tone critical military alarm chirp
+   * Dual-tone critical alarm chirp
    */
   playAlert() {
     if (this.isMuted || !this.ctx) return;

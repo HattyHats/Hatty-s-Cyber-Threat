@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ThreatSphere 3D // Real-World Global Cyber Attack Terminal</title>
-  <meta name="description" content="Real-time 3D global cyber threat visualization ingesting live SANS ISC DShield, IPsum and Honeypot telemetry">
+  <title>ThreatSphere 3D // Reported Cyber Incident Tracker</title>
+  <meta name="description" content="A 3D globe of real cyber incidents as they are publicly reported, with source links, timestamps, and stated locations.">
 
-  <!-- Google Fonts for Military-grade Terminal Typography -->
+  <!-- Google Fonts for terminal typography -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700&family=Share+Tech+Mono&display=swap" rel="stylesheet">
@@ -31,7 +31,7 @@
   <div class="scanlines"></div>
   <div class="vignette"></div>
 
-  <!-- CINEMATIC TACTICAL SPLASH SCREEN (Zero-Delay Self-Contained) -->
+  <!-- CINEMATIC SPLASH SCREEN (inline so it renders on frame 1) -->
   <div id="cyber-splash" class="cyber-splash">
     <div class="splash-container">
       <div class="splash-header">
@@ -41,21 +41,23 @@
         </div>
         <div class="splash-title-box">
           <h1>THREATSPHERE 3D</h1>
-          <div class="splash-subtitle">GLOBAL CYBER DEFENSE C2 TERMINAL</div>
+          <div class="splash-subtitle">REPORTED CYBER INCIDENT TRACKER</div>
         </div>
         <div class="splash-classification">
-          LEVEL 5 // TOP SECRET
+          PUBLIC FEEDS // OSINT
         </div>
       </div>
 
       <div class="splash-console" id="splash-console">
-        <!-- Real-time diagnostic logs immediately streaming -->
+        <div class="console-line">
+          <span class="tag-ok">[FEED]</span>
+          <span class="log-text">Opening the local tracker server and waiting for the first real snapshot from public report feeds...</span>
+        </div>
       </div>
 
       <div class="splash-progress-wrapper">
         <div class="progress-header">
-          <span>SYSTEM CALIBRATION & SENSOR SYNC</span>
-          <span class="progress-pct" id="splash-pct">0%</span>
+          <span>LOADING REPORTED INCIDENTS FROM PUBLIC FEEDS</span>
         </div>
         <div class="splash-progress-bar">
           <div class="splash-progress-fill" id="splash-fill"></div>
@@ -63,125 +65,59 @@
       </div>
 
       <div class="splash-action-row">
-        <div class="splash-status-notice" id="splash-notice">CONNECTING TO GLOBAL SENSOR GRID...</div>
+        <div class="splash-status-notice" id="splash-notice">THIS SCREEN CLOSES WHEN REAL REPORT DATA OR AN OFFLINE STATE ARRIVES</div>
         <button class="btn-enter-terminal" id="splash-enter-btn">
-          <span>ENTER TERMINAL</span> ➔
+          <span>OPEN TRACKER</span> ➔
         </button>
       </div>
     </div>
   </div>
 
-  <!-- IMMEDIATE INLINE SPLASH CONTROLLER (Runs instantly on frame 1 without waiting for module downloads) -->
+  <!-- IMMEDIATE INLINE SPLASH CONTROLLER (dismisses on live data, offline state, or user input) -->
   <script>
     (function() {
       const splash = document.getElementById('cyber-splash');
-      const consoleEl = document.getElementById('splash-console');
-      const fillEl = document.getElementById('splash-fill');
-      const pctEl = document.getElementById('splash-pct');
-      const noticeEl = document.getElementById('splash-notice');
-      const enterBtn = document.getElementById('splash-enter-btn');
-
       if (!splash) return;
 
-      const bootLogs = [
-        { sec: '0.012s', text: 'Initializing Three.js WebGL 2.0 orbital rendering pipeline...' },
-        { sec: '0.240s', text: 'Calibrating geodetic coordinate matrices for 60+ global capitals...' },
-        { sec: '0.510s', text: 'Establishing secure handshake with SANS ISC DShield sensor grid...' },
-        { sec: '0.820s', text: 'Synchronizing IPsum 30-feed consensus grid (133,000+ malicious nodes)...' },
-        { sec: '1.240s', text: 'Surveillance satellite orbital constellation synchronized...' },
-        { sec: '1.650s', text: 'Web Audio procedural acoustic synthesizer online...' },
-        { sec: '2.100s', text: 'SYSTEM OPERATIONAL // DEFCON 2 GLOBAL TELEMETRY ONLINE' }
-      ];
-
       let isDismissed = false;
-      let logIndex = 0;
-      const duration = 2400; // 2.4s total animation
-      const start = performance.now();
-
-      function addNextLog() {
-        if (isDismissed || logIndex >= bootLogs.length || !consoleEl) return;
-        const item = bootLogs[logIndex];
-        const line = document.createElement('div');
-        line.className = 'console-line';
-        line.innerHTML = '<span class="tag-ok">[OK]</span> <span class="tag-sec">' + item.sec + '</span> <span class="log-text">' + item.text + '</span>';
-        consoleEl.appendChild(line);
-        consoleEl.scrollTop = consoleEl.scrollHeight;
-        logIndex++;
-      }
-
-      // Add first log immediately!
-      addNextLog();
-
-      // Stagger subsequent logs every 300ms
-      const logTimer = setInterval(function() {
-        if (isDismissed || logIndex >= bootLogs.length) {
-          clearInterval(logTimer);
-          return;
-        }
-        addNextLog();
-      }, 300);
-
-      // Smooth progress bar update
-      function stepProgress(now) {
-        if (isDismissed) return;
-        const elapsed = now - start;
-        const p = Math.min(1.0, elapsed / duration);
-        const pct = Math.round(p * 100);
-
-        if (fillEl) fillEl.style.width = pct + '%';
-        if (pctEl) pctEl.textContent = pct + '%';
-
-        if (p < 1.0) {
-          requestAnimationFrame(stepProgress);
-        } else {
-          if (noticeEl) noticeEl.textContent = 'ALL SYSTEMS NOMINAL // ENTERING...';
-          if (enterBtn) enterBtn.innerHTML = 'INITIALIZED ➔';
-          setTimeout(dismiss, 300);
-        }
-      }
-      requestAnimationFrame(stepProgress);
 
       function dismiss() {
         if (isDismissed) return;
         isDismissed = true;
-        clearInterval(logTimer);
-
-        if (splash) {
-          splash.classList.add('fade-out');
-          splash.style.pointerEvents = 'none';
-          setTimeout(function() {
-            if (splash && splash.parentNode) {
-              splash.parentNode.removeChild(splash);
-            }
-          }, 800);
-        }
+        splash.classList.add('fade-out');
+        splash.style.pointerEvents = 'none';
+        setTimeout(function() {
+          if (splash && splash.parentNode) splash.parentNode.removeChild(splash);
+        }, 800);
       }
 
-      // Expose globally so main.js can dismiss early if needed
       window.dismissSplashScreen = dismiss;
 
-      // Click anywhere to bypass immediately
       splash.addEventListener('click', dismiss);
+      const enterBtn = document.getElementById('splash-enter-btn');
       if (enterBtn) enterBtn.addEventListener('click', function(e) {
         e.stopPropagation();
         dismiss();
       });
 
-      // Keyboard bypass
       window.addEventListener('keydown', function(e) {
-        if (e.key === 'Enter' || e.key === ' ' || e.key === 'Escape') {
-          dismiss();
-        }
+        if (e.key === 'Enter' || e.key === ' ' || e.key === 'Escape') dismiss();
       }, { once: true });
 
-      // Absolute safety timeout
-      setTimeout(dismiss, 3200);
+      // Fallback only; the app dismisses this screen when a live snapshot or connection error arrives.
+      setTimeout(dismiss, 10000);
     })();
   </script>
 
   <div class="app-container">
     <!-- 3D WEBGL GLOBE CANVAS -->
     <div id="globe-canvas-container"></div>
+
+    <!-- CONNECTION / OFFLINE BANNER -->
+    <div class="connection-banner" id="connection-banner" hidden></div>
+
+    <!-- NEW REPORT TOAST -->
+    <button class="live-toast" id="live-toast" type="button" hidden></button>
 
     <!-- TOP HEADER TACTICAL HUD -->
     <header class="hud-header">
@@ -190,38 +126,21 @@
           <div class="brand-radar-icon"></div>
           <div class="brand-text">
             <h1>THREATSPHERE 3D</h1>
-            <div class="brand-subtitle">GLOBAL CYBER DEFENSE TERMINAL</div>
+            <div class="brand-subtitle">REPORTED CYBER INCIDENT TRACKER</div>
           </div>
-        </div>
-
-        <!-- FEED MODE SWITCHER (LIVE / HYBRID / SIMULATION) -->
-        <div class="feed-selector-wrapper" id="feed-mode-selector">
-          <span class="selector-label">DATA STREAM:</span>
-          <button class="feed-mode-btn active" data-mode="LIVE" title="Ingest live real-world attack telemetry from SANS ISC and IPsum">
-            <span class="btn-dot dot-live"></span> LIVE REAL-WORLD
-          </button>
-          <button class="feed-mode-btn" data-mode="HYBRID" title="Interleave real-world attacks with deep APT dossier scenarios">
-            <span class="btn-dot dot-hybrid"></span> HYBRID
-          </button>
-          <button class="feed-mode-btn" data-mode="SIM" title="Autonomous deterministic attack generator">
-            <span class="btn-dot dot-sim"></span> SIMULATED
-          </button>
         </div>
       </div>
 
       <div class="header-center">
-        <div class="feed-indicator mode-live" id="feed-status-indicator">
-          <span class="live-dot red"></span>
-          <span>LIVE REAL-WORLD: SANS ISC & IPSUM GLOBAL SENSORS</span>
+        <div class="feed-indicator mode-loading" id="feed-status-indicator">
+          <span class="live-dot cyan"></span>
+          <span class="indicator-text">LOADING REPORTED INCIDENTS FROM PUBLIC FEEDS...</span>
         </div>
         <div class="clock-display" id="hud-clock">00:00:00 UTC</div>
       </div>
 
       <div class="header-right">
-        <button class="btn-hud btn-surge" id="btn-surge" title="Trigger high-intensity cyber offensive surge">
-          <span class="icon">⚡</span> SURGE ATTACK
-        </button>
-        <button class="btn-hud" id="btn-audio" title="Toggle tactical sound synthesis">
+        <button class="btn-hud" id="btn-audio" title="Toggle sound">
           <span class="icon">🔊</span> AUDIO ON
         </button>
         <button class="btn-hud active" id="btn-rotate" title="Toggle automatic orbital rotation">
@@ -233,83 +152,90 @@
       </div>
     </header>
 
-    <!-- LEFT TELEMETRY FEED PANEL -->
+    <!-- LEFT REPORTED INCIDENT FEED PANEL -->
     <aside class="telemetry-panel" id="telemetry-panel">
       <div class="panel-header">
         <div class="panel-title">
           <span class="feed-pulse"></span>
-          <span>REAL-TIME TELEMETRY FEED</span>
+          <span>REPORTED HACKS FEED</span>
         </div>
-        <button class="feed-pause-btn" title="Pause or resume live incident stream">
+        <button class="feed-pause-btn" title="Pause or resume the live feed">
           <span class="icon">⏸</span> PAUSE FEED
         </button>
       </div>
 
       <div class="feed-search-box">
         <span class="search-icon">🔍</span>
-        <input 
-          type="text" 
-          class="feed-search-input" 
-          placeholder="Filter by IP, City, Vector, Actor, CVE..." 
+        <input
+          type="text"
+          class="feed-search-input"
+          placeholder="Filter by victim, group, country, source..."
           spellcheck="false"
           autocomplete="off"
         >
       </div>
 
       <div class="filter-group">
-        <button class="filter-chip active" data-severity="ALL">ALL</button>
-        <button class="filter-chip" data-severity="CRITICAL">CRITICAL</button>
-        <button class="filter-chip" data-severity="HIGH">HIGH</button>
-        <button class="filter-chip" data-severity="MEDIUM">MED</button>
-        <button class="filter-chip" data-severity="LOW">LOW</button>
+        <button class="filter-chip active" data-filter="ALL">ALL</button>
+        <button class="filter-chip" data-filter="RANSOMWARE">RANSOMWARE</button>
+        <button class="filter-chip" data-filter="BREACH">BREACH</button>
+        <button class="filter-chip" data-filter="CYBERATTACK">ATTACK</button>
       </div>
 
       <div class="feed-list" id="feed-list">
-        <!-- Live items dynamically rendered by TelemetryFeed.js -->
+        <!-- Reported incidents are rendered by TelemetryFeed.js -->
       </div>
+      <div class="feed-coverage" id="feed-coverage">LOADING REPORTS…</div>
     </aside>
 
-    <!-- RIGHT COLLAPSIBLE THREAT DOSSIER DRAWER -->
+    <!-- RIGHT COLLAPSIBLE INCIDENT DOSSIER DRAWER -->
     <aside class="dossier-drawer" id="dossier-drawer">
       <div class="drawer-header">
         <div class="drawer-title">
           <span class="drawer-icon">📑</span>
-          <span>THREAT INTELLIGENCE DOSSIER</span>
+          <span>REPORTED INCIDENT DOSSIER</span>
         </div>
         <button class="drawer-close" title="Close Dossier (Esc)">✕</button>
       </div>
       <div class="dossier-content">
-        <!-- Structured technical dossier dynamically populated by DossierDrawer.js -->
+        <!-- Incident details are rendered by DossierDrawer.js -->
       </div>
     </aside>
 
     <!-- BOTTOM HUD STATUS & METRICS FOOTER -->
     <footer class="hud-footer">
       <div class="footer-stat-box">
-        <div class="stat-label">TOTAL INCIDENTS TRACKED</div>
+        <div class="stat-label">REPORTED INCIDENTS TRACKED</div>
         <div class="stat-value-large" id="metric-total-incidents">0</div>
-        <div class="stat-label">CRITICAL IMPACT RATIO: <span class="stat-value-critical" id="metric-critical-ratio">0%</span></div>
+        <div class="stat-label">LOCATED ON GLOBE: <span class="stat-value-critical" id="metric-located-ratio">0%</span></div>
       </div>
 
       <div class="sparkline-container">
         <div class="sparkline-header">
-          <span>REAL-TIME ATTACK FREQUENCY (PPS)</span>
-          <span>ROLLING 30s WINDOW</span>
+          <span>REPORTS PER HOUR (UTC)</span>
+          <span>LAST 24 HOURS</span>
         </div>
         <canvas id="sparkline-canvas" width="480" height="42"></canvas>
       </div>
 
       <div class="footer-stat-box">
-        <div class="stat-label">VERIFIED REAL-WORLD ATTACKS</div>
-        <div class="stat-value-large" id="metric-real-count" style="color: #00ff9d;">0 VERIFIED</div>
-        <div class="stat-label">INGESTION: SANS ISC DSHIELD & IPSUM</div>
+        <div class="stat-label">FEED SOURCES ONLINE</div>
+        <div class="stat-value-large" id="metric-sources-online" style="color: #00ff9d;">0 / 0</div>
+        <div class="stat-label">LAST SYNC: <span id="metric-last-sync">—</span></div>
       </div>
 
-      <div class="sectors-container" id="sectors-breakdown">
-        <!-- Real-time sector progress bars populated by HUD.js -->
+      <div class="sectors-container">
+        <div class="sectors-title">TOP REPORTED LOCATIONS</div>
+        <div id="locations-breakdown">
+          <div class="stat-empty">NO LOCATED REPORTS YET</div>
+        </div>
       </div>
     </footer>
   </div>
+
+  <noscript>
+    <div class="noscript-message">ThreatSphere 3D needs JavaScript. Start the tracker server with "bun run start" and open http://127.0.0.1:8090.</div>
+  </noscript>
 
   <!-- MAIN ENTRY MODULE -->
   <script type="module" src="./src/main.js"></script>

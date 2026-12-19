@@ -4,10 +4,11 @@
  * 65+ Permanent City Beacons with Hover Tooltips, Orbiting Satellites, and Atmospheric Halo.
  */
 
-import * as THREE from 'https://esm.sh/three@0.162.0';
-import { OrbitControls } from 'https://esm.sh/three@0.162.0/addons/controls/OrbitControls.js';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLOBE_RADIUS, latLonToVector3 } from './Coordinates.js';
 import { CITIES } from '../config.js';
+import { getTooltipBounds } from '../ui/HUD.js';
 
 export class CyberGlobe {
   /**
@@ -20,6 +21,7 @@ export class CyberGlobe {
     this.renderer = null;
     this.controls = null;
 
+    this.defaultCameraPosition = new THREE.Vector3(0, 70, 290);
     this.globeGroup = null;
     this.baseSphere = null;
     this.bordersMesh = null;
@@ -27,7 +29,6 @@ export class CyberGlobe {
     this.atmosphereMesh = null;
     this.graticuleGroup = null;
     this.satellitesGroup = null;
-    this.shieldsGroup = null;
     this.stars = null;
 
     // State & Animation
@@ -36,8 +37,10 @@ export class CyberGlobe {
     this.isTransitioningCamera = false;
     this.cameraTween = null;
     this.satellites = [];
-    this.activeShields = [];
     this.cityBeacons = new Map();
+    this._satelliteVec = new THREE.Vector3();
+    this._axisX = new THREE.Vector3(1, 0, 0);
+    this._axisY = new THREE.Vector3(0, 1, 0);
 
     // Raycasting for city hover
     this.raycaster = new THREE.Raycaster();
@@ -63,7 +66,6 @@ export class CyberGlobe {
     this._initAtmosphereGlow();
     this._initGraticuleGrid();
     this._initSatellites();
-    this._initShieldsGroup();
     this._initCityTooltip();
     this._initCityRaycasting();
     this._initResizeHandler();
@@ -83,7 +85,7 @@ export class CyberGlobe {
     const width = this.container.clientWidth || window.innerWidth;
     const height = this.container.clientHeight || window.innerHeight;
     this.camera = new THREE.PerspectiveCamera(45, width / height, 1, 3000);
-    this.camera.position.set(0, 70, 290);
+    this.camera.position.copy(this.defaultCameraPosition);
   }
 
   _initRenderer() {
@@ -274,6 +276,7 @@ export class CyberGlobe {
         blending: THREE.AdditiveBlending
       });
       const ring = new THREE.Mesh(ringGeo, ringMat);
+      ring.userData = { city };
       hub.add(ring);
 
       // Center core point
@@ -298,7 +301,8 @@ export class CyberGlobe {
     this.cityTooltip = document.createElement('div');
     this.cityTooltip.className = 'city-hub-tooltip';
     this.cityTooltip.style.display = 'none';
-    this.container.appendChild(this.cityTooltip);
+    const overlayRoot = this.container.closest('.app-container') || document.body;
+    overlayRoot.appendChild(this.cityTooltip);
   }
 
   _initCityRaycasting() {
@@ -320,13 +324,24 @@ export class CyberGlobe {
 
         if (city) {
           this.hoveredCity = city;
-          this.cityTooltip.style.display = 'block';
-          this.cityTooltip.style.left = `${e.clientX + 14}px`;
-          this.cityTooltip.style.top = `${e.clientY - 28}px`;
           this.cityTooltip.innerHTML = `
             <div class="city-tip-header">${city.name} <span class="tip-flag">[${city.code}]</span></div>
-            <div class="city-tip-geo">${city.country} // LAT ${city.lat.toFixed(2)} LON ${city.lon.toFixed(2)}</div>
+            <div class="city-tip-geo">REFERENCE CITY (NOT AN INCIDENT) // ${city.country} // LAT ${city.lat.toFixed(2)} LON ${city.lon.toFixed(2)}</div>
           `;
+          this.cityTooltip.style.display = 'block';
+
+          const tooltipWidth = this.cityTooltip.offsetWidth;
+          const tooltipHeight = this.cityTooltip.offsetHeight;
+          const bounds = getTooltipBounds(tooltipWidth, tooltipHeight);
+          let left = e.clientX + 14;
+          let top = e.clientY - 28;
+          if (left + tooltipWidth > window.innerWidth - 8) {
+            left = e.clientX - 14 - tooltipWidth;
+          }
+          left = Math.max(bounds.minLeft, Math.min(left, bounds.maxLeft));
+          top = Math.max(bounds.minTop, Math.min(top, bounds.maxTop));
+          this.cityTooltip.style.left = `${left}px`;
+          this.cityTooltip.style.top = `${top}px`;
           return;
         }
       }
@@ -335,6 +350,11 @@ export class CyberGlobe {
         this.hoveredCity = null;
         this.cityTooltip.style.display = 'none';
       }
+    });
+
+    dom.addEventListener('pointerleave', () => {
+      this.hoveredCity = null;
+      this.cityTooltip.style.display = 'none';
     });
   }
 
@@ -458,41 +478,6 @@ export class CyberGlobe {
     }
   }
 
-  _initShieldsGroup() {
-    this.shieldsGroup = new THREE.Group();
-    this.scene.add(this.shieldsGroup);
-  }
-
-  deployShield(lat, lon) {
-    const pos = latLonToVector3(lat, lon, GLOBE_RADIUS + 0.6);
-    const normal = pos.clone().normalize();
-
-    const domeGeo = new THREE.SphereGeometry(7, 24, 16, 0, Math.PI * 2, 0, Math.PI / 2);
-    const domeMat = new THREE.MeshBasicMaterial({
-      color: 0x00ff9d,
-      wireframe: true,
-      transparent: true,
-      opacity: 0.9,
-      blending: THREE.AdditiveBlending
-    });
-
-    const shieldMesh = new THREE.Mesh(domeGeo, domeMat);
-    shieldMesh.position.copy(pos);
-    shieldMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), normal);
-
-    this.shieldsGroup.add(shieldMesh);
-
-    this.activeShields.push({
-      mesh: shieldMesh,
-      material: domeMat,
-      geometry: domeGeo,
-      scale: 0.2,
-      maxScale: 1.4,
-      elapsed: 0,
-      duration: 8.0
-    });
-  }
-
   _initResizeHandler() {
     window.addEventListener('resize', () => {
       const width = this.container.clientWidth || window.innerWidth;
@@ -527,9 +512,19 @@ export class CyberGlobe {
         if (progress >= 1.0) {
           this.isTransitioningCamera = false;
           this.cameraTween = null;
+          this.controls.autoRotate = this.autoRotate;
         }
       }
     };
+  }
+
+  resetView() {
+    this.isTransitioningCamera = false;
+    this.cameraTween = null;
+    this.camera.position.copy(this.defaultCameraPosition);
+    this.controls.target.set(0, 0, 0);
+    this.controls.autoRotate = this.autoRotate;
+    this.controls.update();
   }
 
   toggleAutoRotate(enable) {
@@ -575,36 +570,12 @@ export class CyberGlobe {
 
       const x = Math.cos(s.angle) * s.radius;
       const z = Math.sin(s.angle) * s.radius;
-      const vec = new THREE.Vector3(x, 0, z);
+      this._satelliteVec.set(x, 0, z);
+      this._satelliteVec.applyAxisAngle(this._axisX, s.inclination);
+      this._satelliteVec.applyAxisAngle(this._axisY, s.yRotation);
 
-      vec.applyAxisAngle(new THREE.Vector3(1, 0, 0), s.inclination);
-      vec.applyAxisAngle(new THREE.Vector3(0, 1, 0), s.yRotation);
-
-      s.group.position.copy(vec);
+      s.group.position.copy(this._satelliteVec);
       s.group.lookAt(0, 0, 0);
-    }
-
-    // Update Active Holographic Defense Shields
-    for (let i = this.activeShields.length - 1; i >= 0; i--) {
-      const sh = this.activeShields[i];
-      sh.elapsed += delta;
-      const progress = sh.elapsed / sh.duration;
-
-      if (progress < 0.2) {
-        const sc = 0.2 + (progress / 0.2) * (sh.maxScale - 0.2);
-        sh.mesh.scale.set(sc, sc, sc);
-      } else {
-        const pulse = sh.maxScale + Math.sin(sh.elapsed * 10) * 0.1;
-        sh.mesh.scale.set(pulse, pulse, pulse);
-        sh.material.opacity = Math.max(0, 0.9 * (1.0 - (sh.elapsed - 1.6) / (sh.duration - 1.6)));
-      }
-
-      if (progress >= 1.0) {
-        this.shieldsGroup.remove(sh.mesh);
-        sh.geometry.dispose();
-        sh.material.dispose();
-        this.activeShields.splice(i, 1);
-      }
     }
 
     for (let i = 0; i < this.animationCallbacks.length; i++) {
