@@ -66,7 +66,6 @@ export class HUDController {
     this.onSoundClick = callbacks.onSoundClick || (() => {});
 
     this.incidents = [];
-    this.seenIds = new Set();
     this.countryCounts = new Map();
     this.historyBuckets = new Array(HISTORY_HOURS).fill(0);
     this.sources = [];
@@ -127,14 +126,6 @@ export class HUDController {
 
   setIncidents(incidents) {
     this.incidents = Array.isArray(incidents) ? [...incidents] : [];
-    this.seenIds = new Set(this.incidents.map((incident) => incident.id));
-    this._recompute();
-  }
-
-  recordIncident(incident) {
-    if (!incident?.id || this.seenIds.has(incident.id)) return;
-    this.seenIds.add(incident.id);
-    this.incidents.push(incident);
     this._recompute();
   }
 
@@ -334,18 +325,18 @@ export class HUDController {
 
     let dotClass = 'cyan';
     let modeClass = 'mode-loading';
-    let text = 'CONNECTING TO TRACKER SERVER…';
+    let text = 'LOADING REPORT DATA…';
 
     if (this.connectionState === 'offline') {
       dotClass = 'red';
       modeClass = 'mode-offline';
-      text = 'TRACKER SERVER OFFLINE — START SERVER.MJS';
+      text = 'REPORT DATA UNAVAILABLE — RETRYING…';
     } else if (this.connectionState === 'connecting' || this.connectionState === 'reconnecting') {
       dotClass = 'yellow';
       modeClass = 'mode-loading';
       text = this.connectionState === 'reconnecting'
-        ? 'RECONNECTING TO TRACKER SERVER…'
-        : 'CONNECTING TO TRACKER SERVER…';
+        ? 'RECONNECTING FOR REPORT DATA…'
+        : 'LOADING REPORT DATA…';
     } else if (this.loading) {
       dotClass = 'cyan';
       modeClass = 'mode-loading';

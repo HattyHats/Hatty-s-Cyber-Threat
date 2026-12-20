@@ -1,21 +1,39 @@
 /**
- * Live connection to the local tracker server.
+ * Report data adapter.
  *
- * The server sends a full snapshot when the stream opens, then one "incident"
- * event for each new report. If EventSource is unavailable, the adapter falls
- * back to polling /api/incidents.
+ * Polls the snapshot at ./data/snapshot.json. On GitHub Pages this is a
+ * static file refreshed by a scheduled GitHub Actions workflow. On the local
+ * tracker server, the same path returns the live in-memory snapshot.
+ *
+ * Polling pauses while the tab is hidden and refreshes as soon as the tab
+ * becomes visible again.
  */
 
 export class ReportedIncidentsAdapter {
-  constructor() {
+  constructor(options = {}) {
+    this.snapshotUrl = typeof options.snapshotUrl === 'string' && options.snapshotUrl
+      ? options.snapshotUrl
+      : './data/snapshot.json';
+    this.pollIntervalMs = Number.isFinite(options.pollIntervalMs) && options.pollIntervalMs > 0
+      ? options.pollIntervalMs
+      : 30_000;
+    this.retryIntervalMs = Number.isFinite(options.retryIntervalMs) && options.retryIntervalMs > 0
+      ? options.retryIntervalMs
+      : 10_000;
+    this.timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
+      ? options.timeoutMs
+      : 20_000;
+    this.fetchImpl = typeof options.fetchImpl === 'function'
+      ? options.fetchImpl
+      : (...args) => globalThis.fetch(...args);
+
     this.handlers = new Map();
-    this.eventSource = null;
-    this.reconnectTimer = null;
-    this.pollTimer = null;
-    this.healthTimer = null;
+    this.timer = null;
+    this.activeController = null;
+    this.visibilityHandler = null;
     this.isRunning = false;
+    this.hasLoaded = false;
     this.connectionState = 'idle';
-    this.connectionAttempts = 0;
   }
 
   on(event, callback) {
@@ -45,127 +63,94 @@ export class ReportedIncidentsAdapter {
   start() {
     if (this.isRunning) return;
     this.isRunning = true;
-
-    if (typeof EventSource === 'undefined') {
-      this._startPolling();
-      return;
+    this._setConnection('connecting');
+    if (typeof document !== 'undefined') {
+      this.visibilityHandler = () => this._handleVisibility();
+      document.addEventListener('visibilitychange', this.visibilityHandler);
     }
-
-    this._connectStream();
+    this._refresh();
   }
 
   stop() {
     this.isRunning = false;
-    if (this.eventSource) {
-      this.eventSource.close();
-      this.eventSource = null;
+    clearTimeout(this.timer);
+    this.timer = null;
+    if (this.visibilityHandler && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.visibilityHandler);
+      this.visibilityHandler = null;
     }
-    clearTimeout(this.reconnectTimer);
-    clearInterval(this.pollTimer);
-    clearInterval(this.healthTimer);
-    this.reconnectTimer = null;
-    this.pollTimer = null;
-    this.healthTimer = null;
+    if (this.activeController) {
+      try {
+        this.activeController.abort();
+      } catch {
+        // The request may already be finished.
+      }
+      this.activeController = null;
+    }
     this._setConnection('idle');
   }
 
-  _connectStream() {
-    if (!this.isRunning) return;
-    this._setConnection(this.connectionAttempts === 0 ? 'connecting' : 'reconnecting');
-    this.connectionAttempts += 1;
-
-    let source;
-    try {
-      source = new EventSource('/api/stream');
-    } catch (error) {
-      console.warn('[ThreatSphere] Could not open report stream:', error);
-      this._checkServerHealth();
-      this._scheduleReconnect();
+  _handleVisibility() {
+    if (!this.isRunning || typeof document === 'undefined') return;
+    if (document.visibilityState === 'hidden') {
+      clearTimeout(this.timer);
+      this.timer = null;
       return;
     }
-
-    this.eventSource = source;
-
-    source.onopen = () => {
-      if (this.eventSource !== source) return;
-      this.connectionAttempts = 0;
-      this._setConnection('live');
-    };
-
-    source.addEventListener('snapshot', (event) => {
-      const payload = this._parse(event.data);
-      if (payload) this._emit('snapshot', payload);
-    });
-
-    source.addEventListener('incident', (event) => {
-      const incident = this._parse(event.data);
-      if (incident) this._emit('incident', incident);
-    });
-
-    source.addEventListener('status', (event) => {
-      const payload = this._parse(event.data);
-      if (payload) this._emit('status', payload);
-    });
-
-    source.onerror = () => {
-      if (this.eventSource !== source) return;
-      if (source.readyState === EventSource.CLOSED) {
-        this.eventSource = null;
-        this._setConnection('reconnecting');
-        this._checkServerHealth();
-        this._scheduleReconnect();
-      } else {
-        this._setConnection('reconnecting');
-      }
-    };
+    this._refresh();
   }
 
-  _parse(raw) {
-    try {
-      return JSON.parse(raw);
-    } catch (error) {
-      console.warn('[ThreatSphere] Ignored malformed stream payload:', error);
-      return null;
+  _schedule(delay) {
+    clearTimeout(this.timer);
+    this.timer = null;
+    if (!this.isRunning) return;
+    this.timer = setTimeout(() => this._refresh(), delay);
+  }
+
+  async _refresh() {
+    if (!this.isRunning) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      this.timer = null;
+      return;
     }
-  }
-
-  _scheduleReconnect() {
-    if (!this.isRunning || this.reconnectTimer) return;
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null;
-      this._connectStream();
-    }, 5000);
-  }
-
-  async _checkServerHealth() {
-    try {
-      const response = await fetch('/api/health', { cache: 'no-store' });
-      if (response.ok) {
-        this._setConnection('reconnecting');
-        return;
-      }
-    } catch {
-      // Fall through to offline.
-    }
-    if (this.isRunning) this._setConnection('offline');
-  }
-
-  _startPolling() {
-    this._setConnection('connecting');
-    const refresh = async () => {
+    if (this.activeController) {
       try {
-        const response = await fetch('/api/incidents', { cache: 'no-store' });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const payload = await response.json();
-        this._setConnection('live');
-        this._emit('snapshot', payload);
-      } catch (error) {
-        console.warn('[ThreatSphere] Report polling failed:', error);
-        this._setConnection('offline');
+        this.activeController.abort();
+      } catch {
+        // The earlier request may already be finished.
       }
-    };
+    }
 
-    refresh();
-    this.pollTimer = setInterval(refresh, 20_000);
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    this.activeController = controller;
+    const timer = controller ? setTimeout(() => controller.abort(), this.timeoutMs) : null;
+    const separator = this.snapshotUrl.includes('?') ? '&' : '?';
+
+    try {
+      const response = await this.fetchImpl(`${this.snapshotUrl}${separator}ts=${Date.now()}`, {
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+        signal: controller?.signal
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const payload = await response.json();
+      if (!payload || typeof payload !== 'object' || !Array.isArray(payload.incidents)) {
+        throw new Error('Invalid snapshot payload');
+      }
+      if (!this.isRunning || this.activeController !== controller) return;
+
+      this.hasLoaded = true;
+      this._setConnection('live');
+      this._emit('snapshot', payload);
+      this._schedule(this.pollIntervalMs);
+    } catch (error) {
+      if (!this.isRunning || this.activeController !== controller) return;
+      console.warn('[ThreatSphere] Report data request failed:', error?.message || error);
+      this._setConnection(this.hasLoaded ? 'reconnecting' : 'offline');
+      this._schedule(this.retryIntervalMs);
+    } finally {
+      clearTimeout(timer);
+      if (this.activeController === controller) this.activeController = null;
+    }
   }
 }

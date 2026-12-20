@@ -51,7 +51,7 @@
       <div class="splash-console" id="splash-console">
         <div class="console-line">
           <span class="tag-ok">[FEED]</span>
-          <span class="log-text">Opening the local tracker server and waiting for the first real snapshot from public report feeds...</span>
+          <span class="log-text">Loading the latest report snapshot from public report feeds...</span>
         </div>
       </div>
 
@@ -65,7 +65,7 @@
       </div>
 
       <div class="splash-action-row">
-        <div class="splash-status-notice" id="splash-notice">THIS SCREEN CLOSES WHEN REAL REPORT DATA OR AN OFFLINE STATE ARRIVES</div>
+        <div class="splash-status-notice" id="splash-notice">THIS SCREEN CLOSES WHEN REAL REPORT DATA OR A DATA ERROR ARRIVES</div>
         <button class="btn-enter-terminal" id="splash-enter-btn">
           <span>OPEN TRACKER</span> ➔
         </button>
@@ -73,7 +73,7 @@
     </div>
   </div>
 
-  <!-- IMMEDIATE INLINE SPLASH CONTROLLER (dismisses on live data, offline state, or user input) -->
+  <!-- IMMEDIATE SPLASH CONTROLLER (dismisses on the first snapshot, a data error, or user input) -->
   <script>
     (function() {
       const splash = document.getElementById('cyber-splash');
@@ -104,7 +104,7 @@
         if (e.key === 'Enter' || e.key === ' ' || e.key === 'Escape') dismiss();
       }, { once: true });
 
-      // Fallback only; the app dismisses this screen when a live snapshot or connection error arrives.
+      // Fallback only; the app dismisses this screen when the first snapshot or a data error arrives.
       setTimeout(dismiss, 10000);
     })();
   </script>
@@ -234,7 +234,7 @@
   </div>
 
   <noscript>
-    <div class="noscript-message">ThreatSphere 3D needs JavaScript. Start the tracker server with "bun run start" and open http://127.0.0.1:8090.</div>
+    <div class="noscript-message">ThreatSphere 3D needs JavaScript to load the report data and draw the globe.</div>
   </noscript>
 
   <!-- MAIN ENTRY MODULE -->

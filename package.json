@@ -4,10 +4,15 @@
   "private": true,
   "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=22 <25"
+  },
   "description": "Reported cyber incident tracker with a real-time 3D globe.",
   "scripts": {
     "start": "bun server.mjs",
     "start:node": "node server.mjs",
+    "update": "bun scripts/update-data.mjs",
+    "update:node": "node scripts/update-data.mjs",
     "test": "bun tests/run.mjs"
   }
 }

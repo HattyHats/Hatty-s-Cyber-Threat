@@ -1,7 +1,7 @@
 /**
  * ThreatSphere 3D - Main Application Coordinator
- * Connects the globe, reported-incident feed, dossier, and HUD to the local
- * tracker server. New reports are pushed through Server-Sent Events.
+ * Connects the globe, reported-incident feed, dossier, and HUD to the
+ * report snapshot. New reports are picked up on each snapshot refresh.
  */
 
 import { CyberGlobe } from './core/Globe.js';
@@ -103,8 +103,6 @@ class ThreatSphereApp {
 
     this.feedAdapter = new ReportedIncidentsAdapter();
     this.feedAdapter.on('snapshot', (payload) => this._handleSnapshot(payload));
-    this.feedAdapter.on('incident', (incident) => this._handleLiveIncident(incident));
-    this.feedAdapter.on('status', (payload) => this._handleStatus(payload));
     this.feedAdapter.on('connection', (state) => this._handleConnection(state));
     this.feedAdapter.start();
 
@@ -167,11 +165,14 @@ class ThreatSphereApp {
 
     banner.hidden = false;
     if (state === 'offline') {
-      banner.textContent = 'Tracker server is not running. Start it with "bun run start" (or "node server.mjs"), then open http://127.0.0.1:8090';
+      const isLocal = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(window.location.hostname);
+      banner.textContent = isLocal
+        ? 'Report data is not loading. Is the local server running? Start it with "bun run start" (or "node server.mjs"), then reload.'
+        : 'Report data is not available right now. Check your internet connection, then reload this page.';
     } else if (state === 'reconnecting') {
-      banner.textContent = 'Connection to the tracker server was lost. Reconnecting…';
+      banner.textContent = 'Connection lost. Trying to load the latest report data…';
     } else {
-      banner.textContent = 'Connecting to the tracker server…';
+      banner.textContent = 'Loading the latest report data…';
     }
   }
 
@@ -198,7 +199,7 @@ class ThreatSphereApp {
 
     const isFirstBaseline = !this.hasBaseline;
     const previousIds = new Set(this.seenIds);
-    const arrivedWhileDisconnected = isFirstBaseline
+    const arrivedSinceLastSnapshot = isFirstBaseline
       ? []
       : incoming.filter((incident) => !previousIds.has(incident.id));
 
@@ -210,25 +211,13 @@ class ThreatSphereApp {
     this.telemetryFeed?.setIncidents(incoming);
     this.markers?.syncSnapshot(incoming, { animateLatest: isFirstBaseline ? 4 : 0 });
 
-    if (!isFirstBaseline && arrivedWhileDisconnected.length > 0) {
-      arrivedWhileDisconnected.sort((a, b) => new Date(a.reportedAt) - new Date(b.reportedAt));
-      for (const incident of arrivedWhileDisconnected) {
+    if (!isFirstBaseline && arrivedSinceLastSnapshot.length > 0) {
+      arrivedSinceLastSnapshot.sort((a, b) => new Date(a.reportedAt) - new Date(b.reportedAt));
+      for (const incident of arrivedSinceLastSnapshot) {
         this.markers?.triggerPulse(incident.id);
         this._announceNewReport(incident);
       }
     }
-  }
-
-  _handleLiveIncident(incident) {
-    if (!incident || typeof incident.id !== 'string') return;
-    if (this.seenIds.has(incident.id)) return;
-
-    this.seenIds.add(incident.id);
-
-    this.telemetryFeed?.pushIncident(incident);
-    this.hud?.recordIncident(incident);
-    this.markers?.addIncident(incident, { animate: true });
-    this._announceNewReport(incident);
   }
 
   _announceNewReport(incident) {

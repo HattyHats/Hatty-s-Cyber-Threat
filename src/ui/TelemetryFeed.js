@@ -115,51 +115,25 @@ export class TelemetryFeed {
   }
 
   setIncidents(incidents) {
+    const previousIds = new Set(this.incidents.map((incident) => incident.id));
     this.incidents = Array.isArray(incidents) ? [...incidents] : [];
-    this._sortIncidents();
-    if (this.incidents.length > MAX_STORED_ITEMS) {
-      this.incidents.length = MAX_STORED_ITEMS;
-    }
-    this.pendingCount = 0;
-    this._updatePauseButton();
-    this._renderFilteredList();
-  }
-
-  /**
-   * Adds a newly received report in reported-time order. While paused, the
-   * report is stored and the button shows how many new reports are waiting.
-   */
-  pushIncident(incident) {
-    if (!incident?.id) return;
-    if (this.incidents.some((item) => item.id === incident.id)) return;
-
-    this.incidents.push(incident);
     this._sortIncidents();
     if (this.incidents.length > MAX_STORED_ITEMS) {
       this.incidents.length = MAX_STORED_ITEMS;
     }
 
     if (this.isPaused) {
-      this.pendingCount += 1;
-      this._updatePauseButton();
+      const newCount = this.incidents.filter((incident) => !previousIds.has(incident.id)).length;
+      if (newCount > 0) {
+        this.pendingCount += newCount;
+        this._updatePauseButton();
+      }
       return;
     }
 
-    if (!this.listElement) return;
-    if (!this._matchesFilter(incident)) {
-      this._renderFilteredList();
-      return;
-    }
-
-    const previousScrollTop = this.listElement.scrollTop;
-    const shouldStickTop = this.autoScroll;
-    this._renderFilteredList(incident.id);
-    this.listElement.scrollTop = shouldStickTop ? 0 : previousScrollTop;
-
-    const freshEl = this._findItemElement(incident.id);
-    if (freshEl) {
-      setTimeout(() => freshEl.classList.remove('is-new'), 3200);
-    }
+    this.pendingCount = 0;
+    this._updatePauseButton();
+    this._renderFilteredList();
   }
 
   _matchesFilter(incident) {

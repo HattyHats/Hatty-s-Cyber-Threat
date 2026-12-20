@@ -1,27 +1,26 @@
 #!/usr/bin/env node
 /**
- * ThreatSphere 3D - Local reported-hack tracker server.
+ * ThreatSphere 3D - local tracker server.
  *
- * - Serves the static app on 127.0.0.1.
+ * - Serves the static app on 127.0.0.1 by default, or on HOST when set.
  * - Polls public reported-incident feeds and normalizes them.
- * - Pushes new reports to the browser through Server-Sent Events (SSE).
- *
- * No build step and no third-party packages are required.
+ * - Serves live report data at /data/snapshot.json. GitHub Pages serves the
+ *   same path as a static file built by scripts/update-data.mjs, so the
+ *   browser uses one data path everywhere.
  */
 
 import http from 'node:http';
 import path from 'node:path';
 import { readFile, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { SOURCES, normalizeSourceItems } from './server/feeds.mjs';
-import { translateIncidents, getTranslationStats } from './server/translate.mjs';
+import { SOURCES } from './server/feeds.mjs';
+import { getTranslationStats } from './server/translate.mjs';
+import { TrackerStore } from './server/tracker.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const HOST = '127.0.0.1';
+const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT) || 8090;
-const MAX_STORED_INCIDENTS = 700;
-const MAX_FEED_BYTES = 3_000_000;
-const SSE_HEARTBEAT_MS = 20_000;
+const URL_HOST = HOST === '0.0.0.0' || HOST === '::' ? '127.0.0.1' : HOST;
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -45,240 +44,44 @@ const SECURITY_HEADERS = {
   'X-Frame-Options': 'DENY'
 };
 
-/** @type {Map<string, object>} */
-const incidents = new Map();
-const sourceStates = new Map();
-const sseClients = new Set();
+const store = new TrackerStore();
 const pollTimers = new Map();
 
 let bootstrapDone = false;
 let shuttingDown = false;
 
-for (const source of SOURCES) {
-  sourceStates.set(source.id, {
-    id: source.id,
-    name: source.name,
-    label: source.label,
-    homepage: source.homepage,
-    status: 'connecting',
-    lastSuccessAt: null,
-    lastError: null,
-    lastErrorAt: null,
-    itemCount: 0,
-    accepted: 0,
-    intervalMs: source.intervalMs,
-    failureCount: 0
-  });
+function currentSnapshot() {
+  return store.getSnapshot({ loading: !bootstrapDone });
 }
 
-function sortedIncidents() {
-  return [...incidents.values()].sort((a, b) => new Date(b.reportedAt) - new Date(a.reportedAt));
-}
+async function pollAndLog(source, { silent = false } = {}) {
+  const result = await store.pollSource(source);
 
-function sourceStatusList() {
-  return [...sourceStates.values()].map((state) => ({
-    id: state.id,
-    name: state.name,
-    label: state.label,
-    homepage: state.homepage,
-    status: state.status,
-    lastSuccessAt: state.lastSuccessAt,
-    lastErrorAt: state.lastErrorAt,
-    lastError: state.lastError,
-    itemCount: state.itemCount,
-    accepted: state.accepted,
-    intervalMs: state.intervalMs
-  }));
-}
-
-function statsFor(list = sortedIncidents()) {
-  const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
-  const sources = sourceStatusList();
-  return {
-    total: list.length,
-    located: list.filter((incident) => incident.location).length,
-    last24h: list.filter((incident) => new Date(incident.reportedAt).getTime() >= dayAgo).length,
-    sourcesTotal: sources.length,
-    sourcesOnline: sources.filter((source) => source.status === 'online').length,
-    sourcesDegraded: sources.filter((source) => source.status === 'degraded').length,
-    sourcesOffline: sources.filter((source) => source.status === 'offline' || source.status === 'connecting').length
-  };
-}
-
-function getSnapshot() {
-  const list = sortedIncidents();
-  return {
-    loading: !bootstrapDone,
-    generatedAt: new Date().toISOString(),
-    stats: statsFor(list),
-    sources: sourceStatusList(),
-    incidents: list
-  };
-}
-
-function statusPayload() {
-  const list = sortedIncidents();
-  return {
-    generatedAt: new Date().toISOString(),
-    stats: statsFor(list),
-    sources: sourceStatusList()
-  };
-}
-
-function pruneStore() {
-  if (incidents.size <= MAX_STORED_INCIDENTS) return;
-  const oldest = sortedIncidents().slice(MAX_STORED_INCIDENTS);
-  for (const incident of oldest) incidents.delete(incident.id);
-}
-
-async function readTextWithLimit(response, maxBytes) {
-  const declaredLength = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
-    throw new Error('Feed response is too large');
+  if (!result.ok) {
+    console.warn(`[tracker] ${source.id} fetch failed: ${result.error}`);
+    return result;
   }
 
-  if (!response.body || typeof response.body.getReader !== 'function') {
-    const text = await response.text();
-    if (text.length > maxBytes) throw new Error('Feed response is too large');
-    return text;
-  }
+  const translated = result.translation?.freshlyTranslatedIncidents || 0;
 
-  const reader = response.body.getReader();
-  const chunks = [];
-  let total = 0;
-
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        try {
-          await reader.cancel();
-        } catch {
-          // Ignore cancellation failures; the size limit still applies.
-        }
-        throw new Error('Feed response is too large');
-      }
-      chunks.push(value);
+  if (silent) {
+    if (translated > 0) {
+      console.log(`[tracker] ${source.id}: translated ${translated} report(s) to English`);
     }
-  } finally {
-    try {
-      reader.releaseLock();
-    } catch {
-      // The reader may already be released after cancel().
-    }
+    return result;
   }
 
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
+  result.added.sort((a, b) => new Date(a.reportedAt) - new Date(b.reportedAt));
+  if (result.added.length > 0) {
+    console.log(`[tracker] ${source.id}: ${result.added.length} new report(s) [${result.stats.accepted}/${result.stats.totalItems} items accepted]`);
   }
-  return new TextDecoder().decode(merged);
-}
-
-async function fetchSourceXml(source) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), source.timeoutMs);
-
-  try {
-    const response = await fetch(source.url, {
-      redirect: 'follow',
-      signal: controller.signal,
-      headers: {
-        'User-Agent': 'ThreatSphere/1.0 (local reported-incident tracker)',
-        Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*'
-      }
-    });
-
-    if (!response.ok) {
-      const error = new Error(`HTTP ${response.status}`);
-      error.status = response.status;
-      const retryAfter = response.headers.get('retry-after');
-      if (retryAfter) {
-        const seconds = Number(retryAfter);
-        if (Number.isFinite(seconds)) error.retryAfterMs = Math.min(seconds * 1000, 10 * 60 * 1000);
-      }
-      throw error;
-    }
-
-    const xml = await readTextWithLimit(response, MAX_FEED_BYTES);
-    if (!xml || xml.length < 80) throw new Error('Empty feed response');
-    return xml;
-  } finally {
-    clearTimeout(timer);
+  if (translated > 0) {
+    console.log(`[tracker] ${source.id}: translated ${translated} new report(s) to English`);
   }
-}
-
-async function pollSource(source, { silent = false } = {}) {
-  const state = sourceStates.get(source.id);
-
-  try {
-    const xml = await fetchSourceXml(source);
-    const { incidents: incoming, stats } = normalizeSourceItems(source, xml, new Date());
-    const translation = await translateIncidents(incoming, { source });
-    const added = [];
-    const refreshed = [];
-
-    for (const incident of incoming) {
-      const existing = incidents.get(incident.id);
-      if (!existing) {
-        incidents.set(incident.id, incident);
-        added.push(incident);
-        continue;
-      }
-
-      // If translation failed on an earlier attempt, replace the stored report
-      // once the translator gives a final result.
-      const existingFailed = existing.translation?.status === 'failed' || existing.translation?.status === 'partial';
-      const incomingFailed = incident.translation?.status === 'failed' || incident.translation?.status === 'partial';
-      if (existingFailed && !incomingFailed) {
-        incidents.set(incident.id, incident);
-        refreshed.push(incident);
-      }
-    }
-
-    pruneStore();
-
-    state.status = 'online';
-    state.lastSuccessAt = new Date().toISOString();
-    state.lastError = null;
-    state.lastErrorAt = null;
-    state.itemCount = stats.totalItems;
-    state.accepted = stats.accepted;
-    state.failureCount = 0;
-
-    if (!silent) {
-      added.sort((a, b) => new Date(a.reportedAt) - new Date(b.reportedAt));
-      for (const incident of added) {
-        broadcast('incident', incident);
-      }
-      if (added.length > 0) {
-        console.log(`[tracker] ${source.id}: ${added.length} new report(s) [${stats.accepted}/${stats.totalItems} items accepted]`);
-      }
-      if (translation.freshlyTranslatedIncidents > 0) {
-        console.log(`[tracker] ${source.id}: translated ${translation.freshlyTranslatedIncidents} new report(s) to English`);
-      }
-      if (refreshed.length > 0) {
-        broadcast('snapshot', getSnapshot());
-      }
-      broadcast('status', statusPayload());
-    } else if (translation.freshlyTranslatedIncidents > 0) {
-      console.log(`[tracker] ${source.id}: translated ${translation.freshlyTranslatedIncidents} report(s) to English`);
-    }
-
-    return { ok: true, added: added.length, stats };
-  } catch (error) {
-    state.failureCount += 1;
-    state.status = state.lastSuccessAt ? 'degraded' : 'offline';
-    state.lastError = error?.name === 'AbortError' ? 'Request timed out' : String(error?.message || error);
-    state.lastErrorAt = new Date().toISOString();
-    if (!silent) broadcast('status', statusPayload());
-    console.warn(`[tracker] ${source.id} fetch failed: ${state.lastError}`);
-    return { ok: false, retryAfterMs: error?.retryAfterMs || 0 };
+  if (result.refreshed.length > 0) {
+    console.log(`[tracker] ${source.id}: refreshed ${result.refreshed.length} report(s) after translation`);
   }
+  return result;
 }
 
 function scheduleSource(source, delayMs) {
@@ -290,8 +93,8 @@ function scheduleSource(source, delayMs) {
   const delay = Math.max(10_000, Math.round(delayMs * jitter));
   const timer = setTimeout(async () => {
     if (shuttingDown) return;
-    const result = await pollSource(source);
-    const state = sourceStates.get(source.id);
+    const result = await pollAndLog(source);
+    const state = store.sourceStates.get(source.id);
     let nextDelay = source.intervalMs;
 
     if (!result.ok) {
@@ -307,9 +110,9 @@ function scheduleSource(source, delayMs) {
 async function bootstrap() {
   console.log(`[tracker] Loading ${SOURCES.length} public incident feeds...`);
 
-  await Promise.allSettled(SOURCES.map(async (source) => {
-    const result = await pollSource(source, { silent: true });
-    const state = sourceStates.get(source.id);
+  await Promise.all(SOURCES.map(async (source) => {
+    const result = await pollAndLog(source, { silent: true });
+    const state = store.sourceStates.get(source.id);
     let nextDelay = source.intervalMs;
     if (!result.ok) {
       nextDelay = Math.max(result.retryAfterMs || 0, Math.min(30_000 * Math.max(1, state.failureCount), 5 * 60_000));
@@ -318,47 +121,10 @@ async function bootstrap() {
   }));
 
   bootstrapDone = true;
-  const snapshot = getSnapshot();
+  const snapshot = currentSnapshot();
   const translationStats = getTranslationStats();
   console.log(`[tracker] Ready: ${snapshot.stats.total} reports (${snapshot.stats.located} located), ${snapshot.stats.sourcesOnline}/${snapshot.stats.sourcesTotal} sources online.`);
   console.log(`[tracker] Translation: ${translationStats.freshlyTranslatedFields} field(s) translated to English, ${translationStats.failures} batch failure(s).`);
-  broadcast('snapshot', snapshot);
-  broadcast('status', statusPayload());
-}
-
-function sseWrite(response, event, data) {
-  response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-}
-
-function broadcast(event, data) {
-  for (const response of [...sseClients]) {
-    try {
-      sseWrite(response, event, data);
-    } catch {
-      sseClients.delete(response);
-    }
-  }
-}
-
-function handleStream(req, res) {
-  res.writeHead(200, {
-    ...SECURITY_HEADERS,
-    'Content-Type': 'text/event-stream; charset=utf-8',
-    'Cache-Control': 'no-cache, no-transform',
-    Connection: 'keep-alive',
-    'X-Accel-Buffering': 'no'
-  });
-  res.write('retry: 5000\n\n');
-  sseClients.add(res);
-
-  sseWrite(res, 'snapshot', getSnapshot());
-
-  req.on('close', () => {
-    sseClients.delete(res);
-  });
-  res.on('error', () => {
-    sseClients.delete(res);
-  });
 }
 
 function sendJson(res, statusCode, body) {
@@ -448,24 +214,22 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    const url = new URL(req.url || '/', `http://${HOST}:${PORT}`);
+    const url = new URL(req.url || '/', `http://${URL_HOST}:${PORT}`);
 
-    if (url.pathname === '/api/stream') {
-      if (req.method !== 'GET') {
-        sendText(res, 405, 'Method not allowed');
-        return;
-      }
-      handleStream(req, res);
+    // Live data for the local server. GitHub Pages serves the static file
+    // generated by scripts/update-data.mjs at this same path.
+    if (url.pathname === '/data/snapshot.json') {
+      sendJson(res, 200, currentSnapshot());
       return;
     }
 
     if (url.pathname === '/api/incidents') {
-      sendJson(res, 200, getSnapshot());
+      sendJson(res, 200, currentSnapshot());
       return;
     }
 
     if (url.pathname === '/api/health') {
-      const snapshot = getSnapshot();
+      const snapshot = currentSnapshot();
       sendJson(res, 200, {
         ok: true,
         loading: snapshot.loading,
@@ -499,34 +263,16 @@ server.on('error', (error) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`[tracker] ThreatSphere 3D tracker running at http://${HOST}:${PORT}`);
+  const address = HOST === '0.0.0.0' || HOST === '::' ? `port ${PORT} on all network interfaces` : `http://${HOST}:${PORT}`;
+  console.log(`[tracker] ThreatSphere 3D tracker running at ${address}`);
   bootstrap();
 });
-
-const heartbeat = setInterval(() => {
-  for (const response of [...sseClients]) {
-    try {
-      response.write(': ping\n\n');
-    } catch {
-      sseClients.delete(response);
-    }
-  }
-}, SSE_HEARTBEAT_MS);
-heartbeat.unref();
 
 function shutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log(`\n[tracker] ${signal} received, shutting down...`);
   for (const timer of pollTimers.values()) clearTimeout(timer);
-  for (const response of sseClients) {
-    try {
-      response.end();
-    } catch {
-      // Ignore closed streams.
-    }
-  }
-  clearInterval(heartbeat);
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 1500).unref();
 }
