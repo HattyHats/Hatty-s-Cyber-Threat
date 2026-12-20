@@ -1,0 +1,73 @@
+name: Update report data and deploy site
+
+on:
+  push:
+    branches: [main, master]
+  schedule:
+    # GitHub's shortest schedule interval is 5 minutes. The offset skips minute 0,
+    # a busy time for scheduled workflows.
+    - cron: '2-59/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Configure Pages
+        id: pages
+        uses: actions/configure-pages@v6
+
+      - name: Build site and refresh report data
+        run: |
+          mkdir -p _site/data
+          cp index.html _site/
+          cp -R css src assets _site/
+          node scripts/update-data.mjs \
+            --output _site/data/snapshot.json \
+            --previous-url "${{ steps.pages.outputs.base_url }}/data/snapshot.json"
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5
+
+      - name: Keep the schedule active after quiet months
+        continue-on-error: true
+        run: |
+          last_commit=$(git log -1 --format=%ct)
+          now=$(date +%s)
+          if [ $((now - last_commit)) -gt $((30 * 24 * 60 * 60)) ]; then
+            mkdir -p .github
+            date -u +%Y-%m-%dT%H:%M:%SZ > .github/last-activity
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .github/last-activity
+            git commit -m "chore: keep scheduled report updates active"
+            git push origin "HEAD:refs/heads/${GITHUB_REF_NAME}"
+          fi
