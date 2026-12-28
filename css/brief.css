@@ -1,0 +1,77 @@
+/* Related reports and evidence-led intelligence brief, within the existing dossier. */
+.dossier-drawer:not(.open) { display: none; }
+.dossier-drawer.open { right: 0; max-width: 100vw; }
+.dossier-drawer .dossier-content { min-height: 0; }
+.dossier-drawer .drawer-close { min-width: 36px; min-height: 36px; flex-shrink: 0; }
+.dossier-drawer .drawer-close:focus-visible,
+.dossier-drawer button:focus-visible,
+.dossier-drawer a:focus-visible,
+.dossier-drawer summary:focus-visible {
+  outline: 2px solid #45e5f6;
+  outline-offset: 3px;
+}
+.brief-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.brief-card {
+  padding: 12px 14px;
+  border: 1px solid rgba(122, 170, 211, .25);
+  background: rgba(10, 18, 38, .56);
+  overflow-wrap: anywhere;
+}
+.brief-kicker { display: block; font-size: 10px; font-weight: 700; letter-spacing: .06em; color: #a0b8d0; }
+.brief-value { display: block; font-size: 13px; line-height: 1.4; margin: 4px 0; color: #ecf4fc; }
+.brief-severity { display: block; font-size: 11px; font-weight: 700; color: #a7dfee; margin: 5px 0; line-height: 1.5; }
+.brief-note { margin: 5px 0 0; color: #b0c1d4; font-size: 11px; line-height: 1.6; }
+.brief-categories { display: flex; flex-wrap: wrap; gap: 6px; }
+.brief-categories:empty { display: none; }
+.brief-categories span {
+  border: 1px solid rgba(122, 170, 211, .35);
+  color: #d3e9f3;
+  font-size: 10px;
+  padding: 4px 6px;
+  line-height: 1.35;
+}
+.brief-evidence { margin-top: 8px; }
+.brief-evidence summary { color: #77e1ef; font-size: 11px; padding: 7px 2px; cursor: pointer; }
+.brief-evidence ul, .brief-related-list { list-style: none; padding: 0; margin: 5px 0 0; }
+.brief-evidence li, .brief-related-list li {
+  border-top: 1px solid rgba(122, 170, 211, .18);
+  padding: 8px 0 5px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #d0dbe7;
+}
+.brief-evidence li p { margin: 4px 0 0; }
+.brief-related-list li:last-child { padding-bottom: 0; }
+.brief-relation { display: block; font-size: 9px; font-weight: 700; color: #adc6d4; letter-spacing: .025em; }
+.brief-open-report {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+  padding: 6px 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: #edf5ff;
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  line-height: 1.5;
+  cursor: pointer;
+}
+.brief-open-report:hover, .brief-related-meta a:hover { color: #5df4ff; }
+.brief-related-meta { color: #aabacd; font-size: 10px; line-height: 1.6; }
+.brief-related-meta a { color: #83e7ed; }
+@media (max-width: 600px) {
+  .dossier-drawer .dossier-content { padding: 14px; gap: 16px; }
+  .dossier-drawer .drawer-header { padding: 10px 14px; }
+  .dossier-drawer .drawer-close { min-width: 44px; min-height: 44px; }
+  .dossier-drawer .dossier-actions { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .dossier-drawer .dossier-actions .btn,
+  .brief-open-report { min-height: 44px; }
+  .brief-card { padding: 12px; }
+  .brief-note, .brief-evidence li, .brief-open-report { font-size: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dossier-drawer, .dossier-drawer * { transition-duration: 0s !important; animation-duration: 0s !important; }
+}

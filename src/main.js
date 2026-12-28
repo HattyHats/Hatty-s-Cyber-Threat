@@ -9,6 +9,7 @@ import { IncidentMarkers } from './core/IncidentMarkers.js';
 import { SoundFX } from './audio/SoundFX.js';
 import { ReportedIncidentsAdapter } from './telemetry/ReportedFeed.js';
 import { TelemetryFeed } from './ui/TelemetryFeed.js';
+import { Observatory, publishedTime } from './ui/Observatory.js';
 import { DossierDrawer } from './ui/DossierDrawer.js';
 import { HUDController } from './ui/HUD.js';
 import { escapeHtml, locationLabel, translationLabel, typeMeta } from './ui/format.js';
@@ -22,6 +23,10 @@ class ThreatSphereApp {
     this.telemetryFeed = null;
     this.dossierDrawer = null;
     this.hud = null;
+    this.observatory = null;
+    this.currentIncidents = [];
+    this.selectedIncidentId = null;
+    this.lastSnapshotTime = null;
 
     this.seenIds = new Set();
     this.hasBaseline = false;
@@ -44,19 +49,25 @@ class ThreatSphereApp {
       this.globe = new CyberGlobe(globeContainer);
     } catch (error) {
       this._showFatalError(globeContainer, error);
-      return;
+      for (const id of ['btn-rotate','btn-reset-view']) {
+        const button = document.getElementById(id);
+        if (button) { button.disabled = true; button.title = '3D globe unavailable in this browser'; }
+      }
     }
 
-    this.markers = new IncidentMarkers(this.globe, {
+    if (this.globe) this.markers = new IncidentMarkers(this.globe, {
       onSelectAttack: (incident) => {
         this.selectIncident(incident, { focus: false });
+        this.telemetryFeed?.setClusterCandidate(incident);
       }
     });
 
     const drawerEl = document.getElementById('dossier-drawer');
     this.dossierDrawer = new DossierDrawer(drawerEl, {
+      getIncidents: () => this.currentIncidents,
+      onSelectReport: (incident) => this.selectIncident(incident, { focus: true }),
       onFocusGlobe: (lat, lon) => {
-        this.globe.focusOn(lat, lon, 220, 1100);
+        this.globe?.focusOn(lat, lon, 220, 1100);
       },
       onSoundClick: () => {
         this.sound.playClick();
@@ -65,12 +76,26 @@ class ThreatSphereApp {
 
     const feedEl = document.getElementById('telemetry-panel');
     this.telemetryFeed = new TelemetryFeed(feedEl, {
+      onViewChange: () => this._refreshView(),
+      onResetObservatory: () => this.observatory?.reset(),
       onSelectAttack: (incident) => {
         this.selectIncident(incident, { focus: true });
       },
       onSoundClick: () => {
         this.sound.playClick();
       }
+    });
+
+    const obsEl = document.getElementById('observatory-panel');
+    this.observatory = new Observatory(obsEl, {
+      onChange: filters => this.telemetryFeed.setObservatoryFilters(filters),
+      onReset: filters => this.telemetryFeed.setObservatoryFilters(filters, { resetAll: true })
+    });
+    obsEl.addEventListener('toggle', () => {
+      if (obsEl.open && window.matchMedia('(max-width: 768px)').matches) this.telemetryFeed.setMobileExpanded(false);
+    });
+    feedEl.querySelector('.feed-mobile-toggle')?.addEventListener('click', () => {
+      if (feedEl.classList.contains('mobile-feed-open')) obsEl.open = false;
     });
 
     this.hud = new HUDController(
@@ -89,8 +114,8 @@ class ThreatSphereApp {
       },
       {
         onToggleAudio: () => this.sound.toggleMute(),
-        onToggleRotate: () => this.globe.toggleAutoRotate(),
-        onResetView: () => this.globe.resetView(),
+        onToggleRotate: () => this.globe?.toggleAutoRotate() || false,
+        onResetView: () => this.globe?.resetView(),
         onSoundClick: () => {
           this.sound.playClick();
         }
@@ -104,6 +129,7 @@ class ThreatSphereApp {
     this.feedAdapter = new ReportedIncidentsAdapter();
     this.feedAdapter.on('snapshot', (payload) => this._handleSnapshot(payload));
     this.feedAdapter.on('connection', (state) => this._handleConnection(state));
+    this.feedAdapter.on('request', payload => this.hud?.updateRequest?.(payload));
     this.feedAdapter.start();
 
     console.log('[ThreatSphere 3D] Operational. Waiting for reported incidents.');
@@ -170,7 +196,7 @@ class ThreatSphereApp {
         ? 'Report data is not loading. Is the local server running? Start it with "bun run start" (or "node server.mjs"), then reload.'
         : 'Report data is not available right now. Check your internet connection, then reload this page.';
     } else if (state === 'reconnecting') {
-      banner.textContent = 'Connection lost. Trying to load the latest report data…';
+      banner.textContent = 'Couldn\'t refresh report data. Showing last downloaded snapshot; retrying…';
     } else {
       banner.textContent = 'Loading the latest report data…';
     }
@@ -198,46 +224,68 @@ class ThreatSphereApp {
       : [];
 
     const isFirstBaseline = !this.hasBaseline;
-    const previousIds = new Set(this.seenIds);
-    const arrivedSinceLastSnapshot = isFirstBaseline
+    const previousSnapshotTime = this.lastSnapshotTime;
+    const now = Date.now();
+    const validSnapshotTime = typeof payload.generatedAt === 'string' ? Date.parse(payload.generatedAt) : NaN;
+    if (!Number.isFinite(validSnapshotTime)) return;
+    if (previousSnapshotTime !== null && validSnapshotTime < previousSnapshotTime) return;
+    const arrivedSinceLastSnapshot = isFirstBaseline || previousSnapshotTime === null
       ? []
-      : incoming.filter((incident) => !previousIds.has(incident.id));
-
-    this.seenIds = new Set(incoming.map((incident) => incident.id));
+      : incoming.filter(incident => {
+          const published = publishedTime(incident);
+          return !this.seenIds.has(incident.id) && published !== null
+            && published >= previousSnapshotTime && published <= now;
+        });
+    // A correction or a returning historical record is not a new incident.
+    for (const incident of incoming) this.seenIds.add(incident.id);
+    while (this.seenIds.size > 12000) this.seenIds.delete(this.seenIds.values().next().value);
     this.hasBaseline = true;
+    this.lastSnapshotTime = validSnapshotTime;
+    this.currentIncidents = incoming;
 
     this.hud?.setLoading(false);
-    this.hud?.setIncidents(incoming);
     this.telemetryFeed?.setIncidents(incoming);
-    this.markers?.syncSnapshot(incoming, { animateLatest: isFirstBaseline ? 4 : 0 });
-
-    if (!isFirstBaseline && arrivedSinceLastSnapshot.length > 0) {
-      arrivedSinceLastSnapshot.sort((a, b) => new Date(a.reportedAt) - new Date(b.reportedAt));
-      for (const incident of arrivedSinceLastSnapshot) {
-        this.markers?.triggerPulse(incident.id);
-        this._announceNewReport(incident);
+    const visible = this._refreshView({ animateLatest: 0 });
+    if (!isFirstBaseline && !this.telemetryFeed?.isPaused && arrivedSinceLastSnapshot.length > 0) {
+      const visibleIds = new Set(visible.map(incident => incident.id));
+      for (const incident of arrivedSinceLastSnapshot.filter(i=>visibleIds.has(i.id)).sort((a,b)=>publishedTime(a)-publishedTime(b))) {
+        const plotted = this.markers?.triggerPulse(incident.id) || false;
+        this._announceNewReport(incident, plotted);
       }
     }
   }
 
-  _announceNewReport(incident) {
+  _refreshView({ animateLatest = 0 } = {}) {
+    const retained = this.telemetryFeed?.incidents || [];
+    const filtered = this.telemetryFeed?.getFilteredIncidents() || [];
+    if (!filtered.some(i=>i.id === this.selectedIncidentId)) this.selectedIncidentId = null;
+    this.hud?.setIncidents(filtered);
+    const coverage = this.markers?.syncSnapshot(filtered, { animateLatest, selectedIncidentId: this.selectedIncidentId });
+    if (this.observatory) {
+      this.observatory.setDataset(retained);
+      this.observatory.render(filtered, retained.length, coverage);
+    }
+    return filtered;
+  }
+
+  _announceNewReport(incident, plotted) {
     this.sound.playLaunch();
     if (incident.kindGroup === 'RANSOMWARE') {
       this.sound.playAlert();
     }
-    this._showToast(incident);
+    this._showToast(incident, plotted);
   }
 
-  _showToast(incident) {
+  _showToast(incident, plotted) {
     if (!this.toastEl) return;
 
     this.toastIncident = incident;
     const meta = typeMeta(incident);
     const title = incident.title || incident.headline || 'New report';
     const location = locationLabel(incident);
-    const kicker = incident.location
+    const kicker = plotted
       ? 'NEW REPORT ON GLOBE'
-      : 'NEW REPORT · LOCATION NOT STATED';
+      : incident.location ? 'NEW REPORT RECEIVED' : 'NEW REPORT · LOCATION NOT STATED';
     const translationNote = translationLabel(incident);
 
     this.toastEl.innerHTML = `
@@ -266,13 +314,13 @@ class ThreatSphereApp {
     if (!incident) return;
 
     this.sound.playClick();
+    this.selectedIncidentId = incident.id;
     this.telemetryFeed?.revealIncident(incident);
     this.markers?.selectIncident(incident.id);
-
-    if (focus && incident.location && this.globe) {
+    if (focus && incident.location && this.globe && Number.isFinite(incident.location.lat) && Number.isFinite(incident.location.lon)) {
       this.globe.focusOn(incident.location.lat, incident.location.lon, 220, 1100);
     }
-
+    if (this.observatory?.container) this.observatory.container.open = false;
     this.dossierDrawer?.open(incident);
   }
 
@@ -285,9 +333,10 @@ class ThreatSphereApp {
     const heading = document.createElement('h2');
     heading.textContent = 'WEBGL UNAVAILABLE';
     const message = document.createElement('p');
-    message.textContent = 'ThreatSphere 3D needs WebGL to draw the globe. Enable hardware acceleration or open the app in a current browser.';
+    message.textContent = 'The 3D globe needs WebGL. The incident feed, report details and observatory remain available. Enable hardware acceleration or try another current browser to see the map.';
     box.append(heading, message);
     container.appendChild(box);
+    container.classList.add('globe-unavailable');
   }
 }
 

@@ -5,7 +5,7 @@
  * - Reads the previous snapshot (from the live site with --previous-url, or
  *   from the local output/previous file).
  * - Polls every public feed once.
- * - Translates only new or previously failed reports.
+ * - Translates new, corrected or previously failed reports.
  * - Merges new reports into the 700-item history and writes the snapshot.
  */
 
@@ -14,7 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SOURCES } from '../server/feeds.mjs';
 import { TranslationService } from '../server/translate.mjs';
-import { TrackerStore, MAX_STORED_INCIDENTS } from '../server/tracker.mjs';
+import { TrackerStore, MAX_STORED_INCIDENTS, validateSnapshot } from '../server/tracker.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -58,10 +58,9 @@ async function readPreviousFile(filePath) {
   }
 
   try {
-    return JSON.parse(raw);
+    return validateSnapshot(JSON.parse(raw));
   } catch (error) {
-    console.warn(`[update] Ignored invalid previous snapshot at ${filePath}: ${error.message}`);
-    return null;
+    throw new Error(`Invalid previous snapshot at ${filePath}: ${error.message}. Stopped to preserve retained history.`);
   }
 }
 
@@ -86,7 +85,7 @@ async function fetchPreviousSnapshot(url) {
         return null;
       }
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = await response.json();
+      const data = validateSnapshot(await response.json());
       const count = Array.isArray(data?.incidents) ? data.incidents.length : 0;
       console.log(`[update] Loaded previous snapshot from the live site: ${count} report(s).`);
       return data;

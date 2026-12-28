@@ -31,13 +31,25 @@ export function typeMeta(incident) {
   return INCIDENT_TYPES[incident?.kindGroup] || INCIDENT_TYPES.CYBERATTACK;
 }
 
+// The Date constructor treats null (and some other invalid values) as the
+// Unix epoch. Keep an unknown report timestamp distinct from a valid time.
+export function reportTimestamp(value) {
+  if (value === null || value === undefined || typeof value === 'boolean') return null;
+  if (!(value instanceof Date) && typeof value !== 'number' && typeof value !== 'string') return null;
+  if (typeof value === 'string' && !value.trim()) return null;
+  const timestamp = new Date(value).getTime();
+  return Number.isFinite(timestamp) ? timestamp : null;
+}
+
 export function formatClockUTC(date = new Date()) {
-  return date.toISOString().slice(11, 19);
+  const timestamp = reportTimestamp(date);
+  return timestamp === null ? '—' : new Date(timestamp).toISOString().slice(11, 19);
 }
 
 export function formatShortUTC(value) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return 'Unknown time';
+  const timestamp = reportTimestamp(value);
+  if (timestamp === null) return 'Unknown time';
+  const date = new Date(timestamp);
   const month = MONTHS[date.getUTCMonth()];
   const day = String(date.getUTCDate()).padStart(2, '0');
   const hours = String(date.getUTCHours()).padStart(2, '0');
@@ -46,8 +58,9 @@ export function formatShortUTC(value) {
 }
 
 export function formatUTCDateTime(value) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return 'Unknown time';
+  const timestamp = reportTimestamp(value);
+  if (timestamp === null) return 'Unknown time';
+  const date = new Date(timestamp);
   const month = MONTHS[date.getUTCMonth()];
   const day = String(date.getUTCDate()).padStart(2, '0');
   const year = date.getUTCFullYear();
@@ -57,9 +70,13 @@ export function formatUTCDateTime(value) {
 }
 
 export function formatRelativeTime(value, now = Date.now()) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return 'Unknown time';
-  const diffMs = Math.max(0, now - date.getTime());
+  const timestamp = reportTimestamp(value);
+  if (timestamp === null) return 'Unknown time';
+  // Never imply a future-dated report happened just now. This may reflect
+  // publication clock skew, so surface the source time rather than guessing.
+  if (!Number.isFinite(now)) return formatShortUTC(value);
+  if (timestamp > now) return `Future-dated · ${formatShortUTC(value)}`;
+  const diffMs = now - timestamp;
   const minutes = Math.floor(diffMs / 60_000);
   if (minutes < 1) return 'just now';
   if (minutes < 60) return `${minutes}m ago`;

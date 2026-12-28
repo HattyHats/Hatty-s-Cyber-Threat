@@ -10,6 +10,18 @@ import { GLOBE_RADIUS, latLonToVector3 } from './Coordinates.js';
 import { CITIES } from '../config.js';
 import { getTooltipBounds } from '../ui/HUD.js';
 
+const DEFAULT_CAMERA = Object.freeze([0, 70, 290]);
+const CAMERA_FOV = 45;
+// Perspective-projected radius of a sphere of radius r at distance d is
+// r / sqrt(d² - r²). Keep the atmosphere inside 90% of portrait width.
+function cameraDistanceForAspect(aspect) {
+  const desktopDistance = Math.hypot(...DEFAULT_CAMERA);
+  if (!Number.isFinite(aspect) || aspect <= 0 || aspect >= 1) return desktopDistance;
+  const radius = GLOBE_RADIUS * 1.14;
+  const horizontalSlope = Math.tan(CAMERA_FOV * Math.PI / 360) * aspect;
+  return Math.max(desktopDistance, Math.hypot(radius, radius / (horizontalSlope * .90)));
+}
+
 export class CyberGlobe {
   /**
    * @param {HTMLElement} container - The DOM container element for WebGL canvas
@@ -21,7 +33,7 @@ export class CyberGlobe {
     this.renderer = null;
     this.controls = null;
 
-    this.defaultCameraPosition = new THREE.Vector3(0, 70, 290);
+    this.defaultCameraPosition = new THREE.Vector3(...DEFAULT_CAMERA);
     this.globeGroup = null;
     this.baseSphere = null;
     this.bordersMesh = null;
@@ -84,7 +96,8 @@ export class CyberGlobe {
   _initCamera() {
     const width = this.container.clientWidth || window.innerWidth;
     const height = this.container.clientHeight || window.innerHeight;
-    this.camera = new THREE.PerspectiveCamera(45, width / height, 1, 3000);
+    this.camera = new THREE.PerspectiveCamera(CAMERA_FOV, width / height, 1, 3000);
+    this.defaultCameraPosition.setLength(cameraDistanceForAspect(this.camera.aspect));
     this.camera.position.copy(this.defaultCameraPosition);
   }
 
@@ -112,7 +125,7 @@ export class CyberGlobe {
     this.controls.rotateSpeed = 0.75;
     this.controls.zoomSpeed = 0.85;
     this.controls.minDistance = 125;
-    this.controls.maxDistance = 650;
+    this.controls.maxDistance = Math.max(650, this.defaultCameraPosition.length() * 1.12);
     this.controls.autoRotate = this.autoRotate;
     this.controls.autoRotateSpeed = this.autoRotateSpeed;
 
@@ -483,7 +496,14 @@ export class CyberGlobe {
       const width = this.container.clientWidth || window.innerWidth;
       const height = this.container.clientHeight || window.innerHeight;
 
+      const oldDefaultDistance = this.defaultCameraPosition.length();
+      const wasDefault = !this.isTransitioningCamera
+        && this.controls.target.lengthSq() < 1
+        && Math.abs(this.camera.position.length() - oldDefaultDistance) < 2;
       this.camera.aspect = width / height;
+      this.defaultCameraPosition.setLength(cameraDistanceForAspect(this.camera.aspect));
+      this.controls.maxDistance = Math.max(650, this.defaultCameraPosition.length() * 1.12);
+      if (wasDefault) this.camera.position.setLength(this.defaultCameraPosition.length());
       this.camera.updateProjectionMatrix();
 
       this.renderer.setSize(width, height);

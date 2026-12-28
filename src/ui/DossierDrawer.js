@@ -13,6 +13,7 @@ import {
   translationLabel,
   typeMeta
 } from './format.js';
+import { analyzeImpact, attributionFor, findRelatedReports, isUnverifiedClaim } from './IncidentBrief.js';
 
 export class DossierDrawer {
   /**
@@ -23,12 +24,19 @@ export class DossierDrawer {
     this.drawer = drawerElement;
     this.onFocusGlobe = callbacks.onFocusGlobe || (() => {});
     this.onSoundClick = callbacks.onSoundClick || (() => {});
+    this.getIncidents = typeof callbacks.getIncidents === 'function' ? callbacks.getIncidents : () => [];
+    this.onSelectReport = typeof callbacks.onSelectReport === 'function' ? callbacks.onSelectReport : report => this.open(report);
+    this.previousFocus = null;
 
     this.currentAttack = null;
     this.isOpen = false;
 
     this._initElements();
     this._initListeners();
+    this.drawer.setAttribute('aria-label', 'Reported incident dossier');
+    this.drawer.setAttribute('aria-hidden', 'true');
+    this.drawer.inert = true;
+    this.closeBtn?.setAttribute('aria-label', 'Close incident dossier');
   }
 
   _initElements() {
@@ -52,21 +60,37 @@ export class DossierDrawer {
   }
 
   open(incident) {
+    if (!incident) return;
+    if (!this.isOpen) this.previousFocus = document.activeElement;
     this.currentAttack = incident;
     this.isOpen = true;
     this.drawer.classList.add('open');
+    this.drawer.removeAttribute('aria-hidden');
+    this.drawer.inert = false;
     this._renderDossier(incident);
+    if (this.contentContainer) this.contentContainer.scrollTop = 0;
+    this.closeBtn?.focus({ preventScroll: true });
   }
 
   close() {
     this.isOpen = false;
+    if (this.drawer.contains(document.activeElement)) {
+      if (this.previousFocus?.isConnected && !this.drawer.contains(this.previousFocus)) {
+        this.previousFocus.focus?.({ preventScroll: true });
+      } else {
+        document.activeElement?.blur?.();
+      }
+    }
+    this.previousFocus = null;
+    this.drawer.inert = true;
+    this.drawer.setAttribute('aria-hidden', 'true');
     this.drawer.classList.remove('open');
   }
 
   _hasUsableLocation(incident) {
     const location = incident?.location;
     if (!location) return false;
-    return Number.isFinite(Number(location.lat)) && Number.isFinite(Number(location.lon));
+    return typeof location.lat === 'number' && typeof location.lon === 'number' && Number.isFinite(location.lat) && Number.isFinite(location.lon) && Math.abs(location.lat) <= 90 && Math.abs(location.lon) <= 180;
   }
 
   _renderDossier(incident) {
@@ -82,14 +106,14 @@ export class DossierDrawer {
       label: 'PUBLIC REPORT',
       note: 'This is a public report. ThreatSphere has not independently verified it.'
     };
-    const isClaim = verification.status === 'unverified-claim';
+    const isClaim = isUnverifiedClaim(incident);
     const source = incident.source || { name: 'Public source', url: null, homepage: null, via: '' };
     const sourceUrl = safeUrl(source.url);
     const sourceHome = safeUrl(source.homepage);
     const sourceDomain = sourceUrl ? new URL(sourceUrl).hostname.replace(/^www\./, '') : 'No link available';
     const hasLocation = this._hasUsableLocation(incident);
     const location = incident.location;
-    const locationText = locationLabel(incident);
+    const locationText = hasLocation ? locationLabel(incident) : 'Location not established';
 
     const precisionLabels = {
       city: 'CITY',
@@ -99,9 +123,9 @@ export class DossierDrawer {
 
     const tags = [];
     if (incident.victim && incident.victim !== title) tags.push(`Victim: ${incident.victim}`);
-    if (incident.group) tags.push(`Claimed by: ${incident.group}`);
+    if (incident.group) tags.push(`${isClaim ? 'Claimed by' : 'Group named by source'}: ${incident.group}`);
     if (incident.sector) tags.push(`Sector: ${incident.sector}`);
-    if (incident.dataSize) tags.push(`Data size: ${incident.dataSize}`);
+    if (incident.dataSize) tags.push(`${isClaim ? 'Claimed' : 'Reported'} data size: ${incident.dataSize}`);
 
     const tInfo = translationInfo(incident);
     const translationNote = translationLabel(incident);
@@ -142,7 +166,7 @@ export class DossierDrawer {
           ${location.place && location.place !== location.country ? `<div class="country-name">${escapeHtml(location.country)}</div>` : ''}
           <div class="coord-val">LAT: ${Number(location.lat).toFixed(4)} | LON: ${Number(location.lon).toFixed(4)}</div>
           <div class="sector-tag">${escapeHtml(precisionLabels[location.precision] || 'APPROXIMATE')} PRECISION</div>
-          <div class="location-note">${escapeHtml(location.note || 'Location stated in the report.')}</div>
+          <div class="location-note">${escapeHtml(location.note || 'Approximate location from the report.')} Not an attacker location.</div>
         </div>
       `
       : `
@@ -152,7 +176,7 @@ export class DossierDrawer {
             <span class="geo-flag">--</span>
           </div>
           <div class="city-name">Location not stated</div>
-          <div class="location-note">This report does not name a place. It is shown in the feed but is not plotted on the globe.</div>
+          <div class="location-note">The tracker has not established a usable affected location from this report. It appears in the feed without a map point.</div>
         </div>
       `;
 
@@ -160,11 +184,33 @@ export class DossierDrawer {
       ? `${source.name} — ${source.via}`
       : source.name;
 
+    const impact = analyzeImpact(incident);
+    const attribution = attributionFor(incident);
+    let related = [];
+    try { related = findRelatedReports(incident, this.getIncidents()); } catch { /* Dossier remains available if a snapshot has not loaded. */ }
+    const evidenceBlock = impact.evidence.length ? `
+      <details class="brief-evidence">
+        <summary>View report excerpts (${impact.evidence.length})</summary>
+        <ul>${impact.evidence.map(item => `
+          <li><strong>${escapeHtml(item.type)}${item.uncertain ? ' · POSSIBLE' : ''}</strong><p>${escapeHtml(item.text)}</p></li>
+        `).join('')}</ul>
+      </details>
+    ` : '';
+    const relatedBlock = related.length ? `
+      <ul class="brief-related-list">${related.map(({ incident: item, relation }, index) => {
+        const url = safeUrl(item.source?.url);
+        return `<li>
+          <span class="brief-relation">${relation === 'same-url' ? 'SAME SOURCE URL' : 'POTENTIALLY RELATED'} · ${isUnverifiedClaim(item) ? 'UNVERIFIED CLAIM' : 'PUBLIC REPORT'}</span>
+          <button type="button" class="brief-open-report" data-related-index="${index}">${escapeHtml(item.title || item.headline || 'Untitled report')} <span aria-hidden="true">›</span></button>
+          <div class="brief-related-meta">${escapeHtml(item.source?.name || 'Public source')} · ${escapeHtml(item.reportedAt ? formatUTCDateTime(item.reportedAt) : 'Unknown time')}${url ? ` · <a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">Source ↗</a>` : ''}</div>
+        </li>`;
+      }).join('')}</ul>
+    ` : '<p class="brief-note">No matching reports found in the currently retained snapshot.</p>';
     this.contentContainer.innerHTML = `
       <div class="dossier-banner">
         <div class="banner-top">
           <span class="classification-tag ${isClaim ? 'claim' : 'reported'}">${escapeHtml(verification.label)}</span>
-          <span class="timestamp-tag">REPORTED ${escapeHtml(formatUTCDateTime(incident.reportedAt))}</span>
+          <span class="timestamp-tag">REPORTED ${escapeHtml(incident.reportedAt ? formatUTCDateTime(incident.reportedAt) : 'Unknown time')}</span>
         </div>
         <div class="banner-main">
           <h2 class="threat-id">${escapeHtml(title)}</h2>
@@ -175,6 +221,7 @@ export class DossierDrawer {
           <span class="status-text" id="dossier-status-text">${escapeHtml(verification.label)} · NOT INDEPENDENTLY VERIFIED</span>
         </div>
         ${translationBlock}
+        ${incident.legacyFilterReview ? '<p class="brief-note">Archived coverage: this earlier entry no longer meets the current incident filter. Retained for context, not proof of a new incident.</p>' : ''}
         ${headlineBlock}
       </div>
 
@@ -188,6 +235,29 @@ export class DossierDrawer {
           ${tagsBlock}
         </div>
       </div>
+
+      <section class="dossier-section" aria-labelledby="incident-brief-heading">
+        <div class="section-title">
+          <span class="section-icon" aria-hidden="true">◈</span>
+          <h3 id="incident-brief-heading">INTELLIGENCE BRIEF</h3>
+        </div>
+        <div class="brief-grid">
+          <div class="brief-card">
+            <span class="brief-kicker">IMPACT AS DESCRIBED</span>
+            <strong class="brief-value">${escapeHtml(impact.label)}</strong>
+            <div class="brief-categories">${impact.evidence.map(item => `<span>${escapeHtml(item.type)}${item.uncertain ? ' (possible)' : ''}</span>`).join('')}</div>
+            <span class="brief-severity">Severity: ${escapeHtml(impact.severity)}</span>
+            <p class="brief-note">${escapeHtml(impact.note)}</p>
+            ${evidenceBlock}
+          </div>
+          <div class="brief-card">
+            <span class="brief-kicker">ATTRIBUTION</span>
+            <strong class="brief-value">${escapeHtml(attribution.label)}</strong>
+            <span class="brief-severity">Confidence: ${escapeHtml(attribution.confidence)}</span>
+            <p class="brief-note">${escapeHtml(attribution.note)}</p>
+          </div>
+        </div>
+      </section>
 
       <div class="dossier-section">
         <div class="section-title">
@@ -211,11 +281,11 @@ export class DossierDrawer {
             </div>
             <div class="meta-item">
               <span class="label">REPORTED AT</span>
-              <span class="val">${escapeHtml(formatUTCDateTime(incident.reportedAt))}</span>
+              <span class="val">${escapeHtml(incident.reportedAt ? formatUTCDateTime(incident.reportedAt) : 'Unknown time')}</span>
             </div>
             <div class="meta-item">
               <span class="label">FIRST SEEN BY TRACKER</span>
-              <span class="val">${escapeHtml(formatUTCDateTime(incident.firstSeenAt))}</span>
+              <span class="val">${escapeHtml(incident.firstSeenAt ? formatUTCDateTime(incident.firstSeenAt) : 'Unknown time')}</span>
             </div>
             <div class="meta-item">
               <span class="label">VERIFICATION STATUS</span>
@@ -232,6 +302,17 @@ export class DossierDrawer {
           </div>
         </div>
       </div>
+
+      <section class="dossier-section" aria-labelledby="related-brief-heading">
+        <div class="section-title">
+          <span class="section-icon" aria-hidden="true">≋</span>
+          <h3 id="related-brief-heading">RELATED REPORTS</h3>
+        </div>
+        <div class="brief-card">
+          <p class="brief-note">Links based on the same article URL or a closely timed report with a matching organization name and incident category. These are not independent corroboration or proof of a shared incident. Claims remain unverified.</p>
+          ${relatedBlock}
+        </div>
+      </section>
 
       <div class="dossier-section">
         <div class="section-title">
@@ -265,10 +346,18 @@ export class DossierDrawer {
       </div>
     `;
 
-    this._bindActionButtons(incident, hasLocation, locationText);
+    this._bindActionButtons(incident, hasLocation, locationText, tInfo, languageValue, impact, attribution);
+    for (const button of this.drawer.querySelectorAll('button[data-related-index]')) {
+      button.addEventListener('click', () => {
+        const item = related[Number(button.dataset.relatedIndex)]?.incident;
+        if (!item) return;
+        this.onSoundClick();
+        this.onSelectReport(item);
+      });
+    }
   }
 
-  _bindActionButtons(incident, hasLocation, locationText) {
+  _bindActionButtons(incident, hasLocation, locationText, tInfo, languageValue, impact, attribution) {
     const focusBtn = this.drawer.querySelector('#btn-focus-globe');
     if (focusBtn) {
       focusBtn.addEventListener('click', () => {
@@ -289,10 +378,11 @@ export class DossierDrawer {
           `Title: ${incident.title || incident.headline || 'Untitled'}`,
           incident.headline && incident.headline !== incident.title ? `Source headline: ${incident.headline}` : null,
           incident.victim && incident.victim !== incident.title ? `Victim: ${incident.victim}` : null,
-          incident.group ? `Claimed by: ${incident.group}` : null,
+          `Attribution: ${attribution.label} (${attribution.confidence})`,
+          `Impact: ${impact.severity} — ${impact.label}`,
           `Location: ${locationText}${incident.location?.precision ? ` (${incident.location.precision} precision)` : ''}`,
-          `Reported: ${formatUTCDateTime(incident.reportedAt)}`,
-          `First seen: ${formatUTCDateTime(incident.firstSeenAt)}`,
+          `Reported: ${incident.reportedAt ? formatUTCDateTime(incident.reportedAt) : 'Unknown time'}`,
+          `First seen: ${incident.firstSeenAt ? formatUTCDateTime(incident.firstSeenAt) : 'Unknown time'}`,
           `Source: ${incident.source?.name || 'Public source'}${sourceUrl ? ` — ${sourceUrl}` : ''}`,
           `Verification: ${incident.verification?.label || 'PUBLIC REPORT'} — ${incident.verification?.note || 'Not independently verified.'}`,
           tInfo.translated || tInfo.untranslated ? `Language: ${languageValue}` : null,

@@ -104,6 +104,30 @@ export const SOURCES = [
     intervalMs: 180_000,
     timeoutMs: 20_000,
     maxItems: 15
+  },
+  {
+    id: 'cybersecurity-dive',
+    name: 'Cybersecurity Dive',
+    label: 'Cybersecurity Dive',
+    url: 'https://www.cybersecuritydive.com/feeds/news/',
+    homepage: 'https://www.cybersecuritydive.com/',
+    parser: 'news',
+    sourceType: 'news',
+    intervalMs: 180_000,
+    timeoutMs: 20_000,
+    maxItems: 15
+  },
+  {
+    id: 'the-register',
+    name: 'The Register',
+    label: 'The Register security',
+    url: 'https://www.theregister.com/security/headlines.atom',
+    homepage: 'https://www.theregister.com/security/',
+    parser: 'news',
+    sourceType: 'news',
+    intervalMs: 180_000,
+    timeoutMs: 20_000,
+    maxItems: 30
   }
 ];
 
@@ -185,6 +209,17 @@ function sanitizeUrl(value) {
   }
 }
 
+// This key is for same-publisher duplicate detection, never cross-source incident claims.
+export function canonicalReportUrl(value) {
+  const sanitized = sanitizeUrl(value);
+  if (!sanitized) return null;
+  const url = new URL(sanitized);
+  if (/^#(?:comments?|respond|utm_[\w-]+)$/i.test(url.hash)) url.hash = '';
+  if (url.pathname.length > 1) url.pathname = url.pathname.replace(/\/+$/, '');
+  url.searchParams.sort();
+  return url.href;
+}
+
 function getTag(block, tagNames) {
   for (const tag of tagNames) {
     const escaped = tag.replace(':', '\\:');
@@ -198,24 +233,69 @@ function getLink(block) {
   const textLink = getTag(block, ['link']);
   const fromText = sanitizeUrl(textLink);
   if (fromText) return fromText;
-  const atomMatch = block.match(/<link\b[^>]*\bhref=["']([^"']+)["'][^>]*\/?>/i);
+  const atomLinks = [...block.matchAll(/<link\b[^>]*\bhref=["']([^"']+)["'][^>]*\/?>/gi)];
+  const atomMatch = atomLinks.find(match => /\brel=["']alternate["']/i.test(match[0]))
+    || atomLinks.find(match => !/\brel=/i.test(match[0]));
   if (atomMatch) return sanitizeUrl(atomMatch[1]);
   const guid = getTag(block, ['guid']);
   if (guid && /^https?:\/\//i.test(unwrapCdata(guid).trim())) return sanitizeUrl(guid);
   return null;
 }
 
-export function parseFeedItems(xml) {
-  const text = String(xml || '');
+/**
+ * Validate the RSS/Atom document's nesting and collect direct feed items.
+ * Reject non-feed HTML, truncated XML, multiple roots, DTDs and malformed
+ * element structure instead of treating them as a successful empty feed.
+ * No external entities or network lookups are supported.
+ */
+function feedBlocks(value) {
+  const text = String(value || '').replace(/^\uFEFF/, '');
+  const tags = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<\/?[A-Za-z_][\w.:-]*(?:\s+[A-Za-z_][\w.:-]*\s*=\s*(?:"[^"<]*"|'[^'<]*'))*\s*\/?\s*>/g;
+  const stack = [];
   const blocks = [];
-  const rssItemRe = /<item\b[^>]*>([\s\S]*?)<\/item>/gi;
-  const atomEntryRe = /<entry\b[^>]*>([\s\S]*?)<\/entry>/gi;
-  let match;
-  while ((match = rssItemRe.exec(text)) !== null) blocks.push(match[1]);
-  if (blocks.length === 0) {
-    while ((match = atomEntryRe.exec(text)) !== null) blocks.push(match[1]);
+  let cursor = 0;
+  let root = null;
+  let channel = false;
+  let token;
+  const invalid = () => { throw new Error('Invalid RSS/Atom feed XML'); };
+  const invalidText = value => /[&](?!amp;|lt;|gt;|quot;|apos;|#(?:\d+|x[\da-fA-F]+);)/.test(value) || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(value);
+  while ((token = tags.exec(text))) {
+    const between = text.slice(cursor, token.index);
+    if (between.includes('<') || invalidText(between) || (!stack.length && between.trim())) invalid();
+    cursor = tags.lastIndex;
+    const value = token[0];
+    if (value.startsWith('<!--') || value.startsWith('<?')) continue;
+    if (value.startsWith('<![CDATA[')) {
+      if (!stack.length) invalid();
+      continue;
+    }
+    if (invalidText(value)) invalid();
+    const name = value.match(/^<\/?([A-Za-z_][\w.:-]*)/)[1];
+    if (value.startsWith('</')) {
+      if (!/^<\/[A-Za-z_][\w.:-]*\s*>$/.test(value)) invalid();
+      const top = stack.pop();
+      if (!top || top.name !== name) invalid();
+      if (top.item) blocks.push(text.slice(top.start, token.index));
+      continue;
+    }
+    const empty = /\/\s*>$/.test(value);
+    if (!stack.length) {
+      if (root || !['rss', 'feed'].includes(name)) invalid();
+      root = name;
+    }
+    if (root === 'rss' && stack.length === 1 && name === 'channel') channel = true;
+    const item = root === 'rss'
+      ? stack.length === 2 && stack[1].name === 'channel' && name === 'item'
+      : stack.length === 1 && name === 'entry';
+    if (!empty) stack.push({ name, item, start: cursor });
+    else if (item) blocks.push('');
   }
+  if (stack.length || !root || text.slice(cursor).trim() || (root === 'rss' && !channel)) invalid();
+  return blocks;
+}
 
+export function parseFeedItems(xml) {
+  const blocks = feedBlocks(xml);
   return blocks.map((block) => {
     const categories = [];
     const categoryRe = /<category(?:\s[^>]*)?>([\s\S]*?)<\/category>/gi;
@@ -228,20 +308,27 @@ export function parseFeedItems(xml) {
       title: cleanText(getTag(block, ['title']), 400),
       link: getLink(block),
       description: stripHtml(getTag(block, ['description', 'summary', 'content:encoded', 'content'])),
-      pubDate: cleanText(getTag(block, ['pubDate', 'published', 'updated', 'dc:date']), 80),
+      pubDate: cleanText(getTag(block, ['pubDate', 'published', 'dc:date']), 80),
       categories
     };
   });
 }
 
-function parseReportedAt(value, fallbackNow) {
-  if (!value) return fallbackNow.toISOString();
+export function parseReportedAt(value, now = new Date()) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  // Require a recognizable date; no parsing arbitrary numeric garbage.
+  if (!/\b\d{4}\b/.test(value) || !/\d{1,2}:\d{2}/.test(value) ||
+      !/(?:Z|[+-]\d{2}:?\d{2}|GMT|UTC|[ECMP][SD]T)\s*$/i.test(value)) return null;
+  const iso = value.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?/);
+  if (iso) {
+    const [, y, m, d, hour, minute, second = '0'] = iso;
+    const days = new Date(Date.UTC(Number(y), Number(m), 0)).getUTCDate();
+    if (+m < 1 || +m > 12 || +d < 1 || +d > days || +hour > 23 || +minute > 59 || +second > 59) return null;
+  }
   const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) return fallbackNow.toISOString();
-  // Some feeds publish in the future because of timezone mistakes.
-  const maxFuture = fallbackNow.getTime() + 24 * 60 * 60 * 1000;
-  if (parsed.getTime() > maxFuture) return fallbackNow.toISOString();
-  if (parsed.getTime() < Date.UTC(2000, 0, 1)) return fallbackNow.toISOString();
+  if (!Number.isFinite(parsed.getTime())) return null;
+  // A future or implausibly old time is not a known publication date.
+  if (parsed.getTime() > now.getTime() || parsed.getTime() < Date.UTC(2000, 0, 1)) return null;
   return parsed.toISOString();
 }
 
@@ -256,6 +343,7 @@ function buildIncident({
   title,
   headline,
   summary,
+  summaryProvenance = null,
   victim = null,
   group = null,
   sector = null,
@@ -275,6 +363,7 @@ function buildIncident({
     title: title || headline || 'Untitled report',
     headline: headline || title || 'Untitled report',
     summary: summary || 'No summary was provided by the source.',
+    ...(summaryProvenance ? { summaryProvenance } : {}),
     victim,
     group,
     sector,
@@ -283,6 +372,7 @@ function buildIncident({
     country: location?.country || null,
     countryCode: location?.countryCode || null,
     reportedAt,
+    reportDateStatus: reportedAt ? 'published' : 'unknown',
     firstSeenAt,
     source,
     verification
@@ -302,28 +392,81 @@ function detectKind(text) {
 
 const INCIDENT_INCLUDE_RE = /\b(hacked|hacking|hacks?|hackers? (?:hit|target(?:s|ed|ing)?|steal|stole|breach(?:ed)?|dump(?:ed)?|leak(?:ed)?|claim(?:ed)?)|breach(?:es|ed)?|security incident|ransomware|ransom\b|extort(?:ed|ion)?|cyber[- ]?attacks?|cyber[- ]?incidents?|cybersecurity incident|data (?:leak|theft|exposure)|leaked|compromised|intrusion|ddos|wiper|defaced|defacement|account takeover|stolen|exposed|hit by|(?:takes?|took|taken|went|goes|knocked).{0,80}\boffline\b)\b/i;
 
-const INCIDENT_EXCLUDE_RE = /\b(patch tuesday|cisa adds|known exploited|how to|guide|review|podcast|webinar|opinion|roundup|in other news|sponsored|jobs|appoints|funding|acquisition|settles?|settlement|lawsuit|sued?|indicted|sentenced|prison|jailed|convicted|charged|pleads? (?:guilty|not guilty)|arrest(?:ed|s)?|take down|takedown|shows signs|identifies new|research(?:ers?)?|analy[sz]is|prevention|protection|insurance|pays? \$|max-severity|flaws? under attack|under attack|vulnerability|zero-day flaw|campaign targeting|wiper (?:targets?|targeting))\b/i;
+const INCIDENT_EXCLUDE_RE = /\b(patch tuesday|cisa adds|known exploited|how to|guide|review|podcast|webinar|opinion|roundup|recap|in other news|sponsored|jobs|appoints|funding|acquisition|settles?|settlement|lawsuit|sued?|indicted|indictment|sentenced|prison|jailed|convicted|charged|pleads? (?:guilty|not guilty)|arrest(?:ed|s)?|take down|takedown|shows signs|identifies new|prevention|protection|insurance|pays? \$|max-severity|flaws? under attack|vulnerability|zero-day flaw|campaign targeting|wiper (?:targets?|targeting)|(?:tips|ways) to (?:stay|protect|avoid|prevent)|on alert|what you need to know|who runs|breach risk|became a reality|reveal how|cyber[- ]?attack threat|needs some explaining|dangers? of)\b/i;
+const CLEAR_INCIDENT_RE = /\b(?:confirm(?:s|ed)?|report(?:s|ed)?|disclos(?:es|ed)|suffer(?:s|ed)|was|were|hit by|after|following)\b.{0,85}\b(?:breach(?:es|ed)?|cyber[- ]?attack|ransomware|security incident|hacked|compromised|data (?:stolen|leak)|unauthorized access)\b|\b(?:breach|cyber[- ]?attack|ransomware|hacked|compromised|stolen)\b.{0,80}\b(?:confirmed|disclosed|reported|disrupts?|exposes?|stole|customers?|systems?|victims?)\b/i;
 
 export function isIncidentReport(title) {
   const value = stripHtml(title);
-  if (!value || value.length < 12) return false;
-  return INCIDENT_INCLUDE_RE.test(value) && !INCIDENT_EXCLUDE_RE.test(value);
+  if (!value || value.length < 12 || !INCIDENT_INCLUDE_RE.test(value)) return false;
+  if (/\?/.test(value) && !CLEAR_INCIDENT_RE.test(value)) return false;
+  if (INCIDENT_EXCLUDE_RE.test(value)) return false;
+  // Research or analysis can still disclose a real incident, but not general studies.
+  if (/\b(research(?:ers?)?|analy[sz]is|report finds)\b/i.test(value) && !CLEAR_INCIDENT_RE.test(value)) return false;
+  return true;
+}
+
+// Only explicit provider-generated summary labels trigger this rule; a real
+// article discussing AI-generated phishing or malware is not excluded.
+const AI_SUMMARY_MARKER = /\[\s*(?:AI|machine)[ -]+generated(?:\s+(?:summary|description))?\s*\]|^(?:(?:AI|machine)[ -]+generated(?:\s+(?:summary|description))?|(?:summary|description)\s+generated\s+by\s+AI)\s*:/i;
+const AI_OMISSION_NOTE = 'The source marked a description as AI-generated. That description is omitted; open the linked report for the source record.';
+function aiSummaryPrefix(value) {
+  const text = String(value || '');
+  const marker = text.match(AI_SUMMARY_MARKER);
+  return marker ? text.slice(0, marker.index).trim() : null;
+}
+function claimMetadata(prefix) {
+  const value = String(prefix || '');
+  const get = label => (value.match(new RegExp(`\\b${label}:\\s*([^|\\n]+)`, 'i'))?.[1] || '').replace(/\s*[—–-]\s*$/, '').trim() || null;
+  return { sector: get('Sector'), status: get('Status'), dataSize: get('Data size') };
+}
+function omittedClaimSummary(victim, metadata = {}) {
+  const labels = [metadata.sector && `Sector: ${metadata.sector}`, metadata.status && `Status: ${metadata.status}`, metadata.dataSize && `Data size: ${metadata.dataSize}`].filter(Boolean);
+  return `Ransomware.live recorded a claim naming ${victim || 'an organization'}. No independently verified incident details are established by this claim. The AI-generated source description is omitted.${labels.length ? ` Source-stated claim metadata (unverified): ${labels.join(' | ')}.` : ''}`;
+}
+function omittedPublicSummary() {
+  return 'The source marked its summary as AI-generated, so it is omitted. Open the linked report for details.';
+}
+
+/** Sanitize older archives too, including raw translated-original text. */
+export function omitMarkedAiReport(incident) {
+  const originalSummary = incident.original?.summary;
+  const prefix = aiSummaryPrefix(originalSummary) ?? aiSummaryPrefix(incident.summary);
+  if (prefix === null) return incident;
+  const claim = incident.kind === 'ransomware_claim';
+  const metadata = claim ? claimMetadata(prefix) : {};
+  const category = claim ? null : detectKind(incident.original?.headline || incident.headline || incident.title);
+  const summary = claim ? omittedClaimSummary(incident.victim || incident.title, metadata) : omittedPublicSummary();
+  return {
+    ...incident,
+    summary,
+    ...(claim ? { sector: metadata.sector, dataSize: metadata.dataSize } : { kind: category, ...KIND_META[category] }),
+    summaryProvenance: 'source-ai-omitted',
+    ...(incident.original ? { original: { ...incident.original, summary } } : {}),
+    verification: {
+      ...incident.verification,
+      note: `${incident.verification?.note || ''} ${AI_OMISSION_NOTE}`.trim()
+    }
+  };
 }
 
 function normalizeClaims(source, item, now) {
   const rawTitle = item.title.replace(/^[^\p{L}\p{N}]+/u, '').trim();
   const victimMatch = rawTitle.match(/^(.+?)\s+has just published a new victim\s*:\s*(.+)$/i);
-  const group = victimMatch ? victimMatch[1].trim() : null;
+  if (!victimMatch) return null;
+  const hostname = new URL(item.link).hostname.toLowerCase();
+  if (hostname !== 'ransomware.live' && hostname !== 'www.ransomware.live') return null;
+  const group = victimMatch[1].trim();
   const victim = victimMatch ? victimMatch[2].trim() : rawTitle;
   if (!victim) return null;
 
   const countryCode = item.categories.find((c) => /^[A-Z]{2}$/i.test(c) && locationFromCountryCode(c));
   const location = locationFromCountryCode(countryCode);
 
-  const plainDesc = stripHtml(item.description);
-  const sector = (plainDesc.match(/\bSector:\s*([^|\n]+)/i)?.[1] || '').trim() || null;
-  const status = (plainDesc.match(/\bStatus:\s*([^|\n]+)/i)?.[1] || '').trim() || null;
-  const dataSize = (plainDesc.match(/\bData size:\s*([^|\n]+)/i)?.[1] || '').trim() || null;
+  const rawDesc = stripHtml(item.description);
+  const aiPrefix = aiSummaryPrefix(rawDesc);
+  // Only source-stated structured metadata before the AI label is retained.
+  const plainDesc = aiPrefix === null ? rawDesc : aiPrefix;
+  const { sector, status, dataSize } = claimMetadata(plainDesc);
 
   let descriptionBody = plainDesc
     .replace(/\bTarget website:\s*\S+/gi, ' ')
@@ -338,14 +481,17 @@ function normalizeClaims(source, item, now) {
   if (status) metaParts.push(`Status: ${status}`);
   if (dataSize) metaParts.push(`Data size: ${dataSize}`);
   const metaLine = metaParts.join(' | ');
-  const summarySource = [metaLine, descriptionBody].filter(Boolean).join(' — ') || `${victim} was listed by ${group || 'a ransomware group'} on a leak site.`;
+  const summarySource = aiPrefix !== null
+    ? omittedClaimSummary(victim, { sector, status, dataSize })
+    : [metaLine, descriptionBody].filter(Boolean).join(' — ') || `${victim} was listed by ${group || 'a ransomware group'} on a leak site.`;
 
   return buildIncident({
-    id: hashId('rl-claim', item.link || `${group}|${victim}|${item.pubDate}`),
+    id: hashId('rl-claim', canonicalReportUrl(item.link) || item.link || `${group}|${victim}|${item.pubDate}`),
     kind: 'ransomware_claim',
     title: victim,
     headline: rawTitle,
     summary: cleanText(summarySource, 620),
+    summaryProvenance: aiPrefix !== null ? 'source-ai-omitted' : null,
     victim,
     group,
     sector,
@@ -363,7 +509,7 @@ function normalizeClaims(source, item, now) {
     verification: {
       status: 'unverified-claim',
       label: 'UNVERIFIED CLAIM',
-      note: 'This is a ransomware group claim mirrored by Ransomware.live. A leak-site listing is not proof that data was stolen. ThreatSphere has not independently verified it.'
+      note: 'This is a ransomware group claim mirrored by Ransomware.live. A leak-site listing is not proof that data was stolen. ThreatSphere has not independently verified it.' + (aiPrefix !== null ? ` ${AI_OMISSION_NOTE}` : '')
     }
   });
 }
@@ -374,7 +520,9 @@ function normalizeCyberattack(source, item, now) {
   const title = item.title.trim();
   if (!title) return null;
 
-  const rawDescription = item.description.trim();
+  const fullDescription = item.description.trim();
+  const aiPrefix = aiSummaryPrefix(fullDescription);
+  const rawDescription = aiPrefix !== null ? aiPrefix : fullDescription;
   const victimMatch = rawDescription.match(/^Victim:\s*(.*?)\s*(?:\(([^()]*)\))?\s*\[([A-Za-z]{3})\]\s*(.*)$/s);
 
   let victim = null;
@@ -388,12 +536,13 @@ function normalizeCyberattack(source, item, now) {
     iso3 = victimMatch[3].toUpperCase();
     body = victimMatch[4] || '';
   } else {
-    const isoMatch = rawDescription.match(/\[([A-Za-z]{3})\]/);
+    const isoMatch = rawDescription.match(/^Victim:[^\[\]]{1,300}\[([A-Za-z]{3})\]/i);
     if (isoMatch) iso3 = isoMatch[1].toUpperCase();
     body = rawDescription.replace(/^Victim:.*?\[[A-Za-z]{3}\]\s*/s, '');
   }
 
-  const summary = cleanText(body, 620);
+  const aiMarked = aiPrefix !== null;
+  const summary = aiMarked ? '' : cleanText(body, 620);
   const location = locationFromCountryCode(iso3) || matchLocation(title, summary);
   const kind = detectKind(`${title} ${summary}`);
 
@@ -401,11 +550,12 @@ function normalizeCyberattack(source, item, now) {
   const headline = title;
 
   return buildIncident({
-    id: hashId('rl-attack', item.link || `${victim}|${title}|${item.pubDate}`),
+    id: hashId('rl-attack', canonicalReportUrl(item.link) || item.link || `${victim}|${title}|${item.pubDate}`),
     kind,
     title: displayTitle,
     headline,
-    summary: summary || `${displayTitle}${location ? ` (${location.country})` : ''} was reported as a cyberattack victim.`,
+    summary: aiMarked ? omittedPublicSummary() : summary || `${displayTitle}${location ? ` (${location.country})` : ''} was reported as a cyberattack victim.`,
+    summaryProvenance: aiMarked ? 'source-ai-omitted' : null,
     victim,
     group: null,
     sector: null,
@@ -423,7 +573,7 @@ function normalizeCyberattack(source, item, now) {
     verification: {
       status: 'reported',
       label: 'PUBLIC REPORT',
-      note: 'This incident was publicly reported and summarized by Ransomware.live from the linked article. ThreatSphere has not independently verified it.'
+      note: 'This incident was publicly reported and summarized by Ransomware.live from the linked article. ThreatSphere has not independently verified it.' + (aiMarked ? ` ${AI_OMISSION_NOTE}` : '')
     }
   });
 }
@@ -432,16 +582,18 @@ function normalizeNews(source, item, now) {
   const title = item.title.trim();
   if (!title) return null;
 
-  const summary = cleanText(item.description, 620);
+  const aiMarked = aiSummaryPrefix(item.description) !== null;
+  const summary = aiMarked ? '' : cleanText(item.description, 620);
   const location = matchLocation(title, summary);
   const kind = detectKind(`${title} ${summary}`);
 
   return buildIncident({
-    id: hashId('news', item.link || `${title}|${item.pubDate}`),
+    id: hashId('news', `${source.id}|${canonicalReportUrl(item.link) || item.link}`),
     kind,
     title,
     headline: title,
-    summary: summary || 'No summary was provided in the feed. Open the original report for details.',
+    summary: aiMarked ? omittedPublicSummary() : summary || 'No summary was provided in the feed. Open the original report for details.',
+    summaryProvenance: aiMarked ? 'source-ai-omitted' : null,
     victim: null,
     group: null,
     sector: null,
@@ -459,7 +611,7 @@ function normalizeNews(source, item, now) {
     verification: {
       status: 'reported',
       label: 'PUBLIC REPORT',
-      note: `Reported by ${source.name}. ThreatSphere has not independently verified this report.`
+      note: `Reported by ${source.name}. ThreatSphere has not independently verified this report.` + (aiMarked ? ` ${AI_OMISSION_NOTE}` : '')
     }
   });
 }
@@ -500,7 +652,7 @@ export function normalizeSourceItems(source, xml, now = new Date()) {
     }
   }
 
-  incidents.sort((a, b) => new Date(b.reportedAt) - new Date(a.reportedAt));
+  incidents.sort((a, b) => new Date(b.reportedAt || b.firstSeenAt) - new Date(a.reportedAt || a.firstSeenAt));
   if (source.maxItems && incidents.length > source.maxItems) {
     incidents.length = source.maxItems;
   }

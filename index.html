@@ -15,6 +15,9 @@
   <link rel="stylesheet" href="./css/hud.css">
   <link rel="stylesheet" href="./css/dossier.css">
   <link rel="stylesheet" href="./css/splash.css">
+  <link rel="stylesheet" href="./css/observatory.css">
+  <link rel="stylesheet" href="./css/source-health.css">
+  <link rel="stylesheet" href="./css/brief.css">
 
   <!-- Import Map for Three.js -->
   <script type="importmap">
@@ -157,19 +160,22 @@
       <div class="panel-header">
         <div class="panel-title">
           <span class="feed-pulse"></span>
-          <span>REPORTED HACKS FEED</span>
+          <span>REPORTED EVENTS</span>
         </div>
+        <button class="feed-mobile-toggle" type="button" aria-expanded="false" aria-controls="feed-body">View feed</button>
         <button class="feed-pause-btn" title="Pause or resume the live feed">
           <span class="icon">⏸</span> PAUSE FEED
         </button>
       </div>
 
+      <div id="feed-body" class="feed-body">
       <div class="feed-search-box">
         <span class="search-icon">🔍</span>
         <input
           type="text"
           class="feed-search-input"
           placeholder="Filter by victim, group, country, source..."
+          aria-label="Search all retained reports"
           spellcheck="false"
           autocomplete="off"
         >
@@ -182,11 +188,46 @@
         <button class="filter-chip" data-filter="CYBERATTACK">ATTACK</button>
       </div>
 
+      <button class="feed-cluster-btn" type="button" hidden></button>
       <div class="feed-list" id="feed-list">
         <!-- Reported incidents are rendered by TelemetryFeed.js -->
       </div>
-      <div class="feed-coverage" id="feed-coverage">LOADING REPORTS…</div>
+      <div class="feed-pagination">
+        <button type="button" class="feed-page-prev" aria-label="Previous report page">← Prev</button>
+        <span class="feed-page-number" aria-live="polite">Page 1</span>
+        <button type="button" class="feed-page-next" aria-label="Next report page">Next →</button>
+      </div>
+      <div class="feed-coverage" id="feed-coverage" aria-live="polite">LOADING REPORTS…</div>
+      </div>
     </aside>
+
+    <!-- Compact globe-first observatory; expands only when requested. -->
+    <details class="observatory-panel" id="observatory-panel">
+      <summary><span>◉ GLOBAL OBSERVATORY</span><span class="obs-count">Loading reports...</span></summary>
+      <div class="obs-body">
+        <p class="obs-explainer">Browse retained public reports and unverified claims. Counts are report records, not unique hacks. Markers show reported locations, never attack origins.</p>
+        <div class="obs-filters">
+          <label>Reported time<select id="obs-window">
+            <option value="all">All retained dates</option><option value="1">Last 24 hours</option>
+            <option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="unknown">Date unknown</option>
+          </select></label>
+          <label>Evidence<select id="obs-verification">
+            <option value="all">All records</option><option value="reports">Public reports</option><option value="claims">Unverified claims</option>
+          </select></label>
+          <label>Reported country<select id="obs-country"><option value="all">All countries</option></select></label>
+        </div>
+        <button class="obs-clear" type="button">Clear all filters</button>
+        <p class="obs-scope">ACTIVE VIEW · filters also apply to feed and globe</p>
+        <div class="obs-summary"></div>
+        <h2>Reports per UTC day · past 7 days</h2>
+        <div class="obs-chart" role="img" aria-label="No reports loaded"></div>
+        <h2>Top reported countries</h2>
+        <div class="obs-regions"></div>
+        <h2>Report categories</h2>
+        <div class="obs-types"></div>
+        <p class="obs-coverage" aria-live="polite">Map coverage loading…</p>
+      </div>
+    </details>
 
     <!-- RIGHT COLLAPSIBLE INCIDENT DOSSIER DRAWER -->
     <aside class="dossier-drawer" id="dossier-drawer">
@@ -205,23 +246,23 @@
     <!-- BOTTOM HUD STATUS & METRICS FOOTER -->
     <footer class="hud-footer">
       <div class="footer-stat-box">
-        <div class="stat-label">REPORTED INCIDENTS TRACKED</div>
+        <div class="stat-label">REPORT RECORDS IN VIEW</div>
         <div class="stat-value-large" id="metric-total-incidents">0</div>
-        <div class="stat-label">LOCATED ON GLOBE: <span class="stat-value-critical" id="metric-located-ratio">0%</span></div>
+        <div class="stat-label">WITH LOCATION ESTIMATE: <span class="stat-value-critical" id="metric-located-ratio">0%</span></div>
       </div>
 
       <div class="sparkline-container">
         <div class="sparkline-header">
           <span>REPORTS PER HOUR (UTC)</span>
-          <span>LAST 24 HOURS</span>
+          <span>VIEW · LAST 24 HOURS</span>
         </div>
         <canvas id="sparkline-canvas" width="480" height="42"></canvas>
       </div>
 
       <div class="footer-stat-box">
-        <div class="stat-label">FEED SOURCES ONLINE</div>
+        <div class="stat-label">FRESH SOURCES</div>
         <div class="stat-value-large" id="metric-sources-online" style="color: #00ff9d;">0 / 0</div>
-        <div class="stat-label">LAST SYNC: <span id="metric-last-sync">—</span></div>
+        <div class="stat-label">LAST FEED SUCCESS: <span id="metric-last-sync">—</span></div>
       </div>
 
       <div class="sectors-container">

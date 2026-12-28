@@ -33,8 +33,8 @@ const LOCATION_KEY_DECIMALS = 2;
 function hasUsableLocation(incident) {
   const location = incident?.location;
   if (!location) return false;
-  const lat = Number(location.lat);
-  const lon = Number(location.lon);
+  const lat = location.lat;
+  const lon = location.lon;
   return Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180;
 }
 
@@ -44,10 +44,8 @@ function locationKey(incident) {
 }
 
 function timeValue(incident) {
-  const reported = new Date(incident?.reportedAt).getTime();
-  if (Number.isFinite(reported)) return reported;
-  const seen = new Date(incident?.firstSeenAt).getTime();
-  return Number.isFinite(seen) ? seen : 0;
+  const reported = typeof incident?.reportedAt === 'string' ? Date.parse(incident.reportedAt) : NaN;
+  return Number.isFinite(reported) ? reported : -Infinity;
 }
 
 function sortNewestFirst(incidents) {
@@ -118,31 +116,7 @@ export class IncidentMarkers {
     const dom = this.globe.renderer.domElement;
 
     dom.addEventListener('pointermove', (event) => {
-      const rect = dom.getBoundingClientRect();
-      this.mouse.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-      this.mouse.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
-
-      this.raycaster.setFromCamera(this.mouse, this.camera);
-      const intersects = this.raycaster.intersectObjects(this.markersGroup.children, true);
-      let hit = null;
-
-      for (const intersection of intersects) {
-        let object = intersection.object;
-        while (object && !object.userData.markerKey) object = object.parent;
-        if (!object) continue;
-
-        const data = this.markers.get(object.userData.markerKey);
-        if (!data) continue;
-
-        data.group.getWorldPosition(this._worldPos);
-        this._normal.copy(this._worldPos).normalize();
-        this._toCamera.copy(this.camera.position).sub(this._worldPos).normalize();
-        if (this._normal.dot(this._toCamera) <= 0.04) continue;
-
-        hit = data;
-        break;
-      }
-
+      const hit = this._hitMarkerAt(event.clientX,event.clientY,dom);
       if (hit) {
         this.hoveredMarkerKey = hit.key;
         this.hoveredIncident = hit.incident;
@@ -171,8 +145,8 @@ export class IncidentMarkers {
       this.pointerDown = null;
       if (distance > 6) return;
 
-      const data = this.hoveredMarkerKey ? this.markers.get(this.hoveredMarkerKey) : null;
-      const incident = data?.incident || this.hoveredIncident;
+      const data = this._hitMarkerAt(event.clientX, event.clientY, dom);
+      const incident = data?.incident;
       if (!incident) return;
 
       this.hoveredMarkerKey = null;
@@ -191,6 +165,34 @@ export class IncidentMarkers {
     });
   }
 
+  _hitMarkerAt(clientX, clientY, dom) {
+      const rect = dom.getBoundingClientRect();
+      this.mouse.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      this.mouse.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+
+      this.raycaster.setFromCamera(this.mouse, this.camera);
+      const intersects = this.raycaster.intersectObjects(this.markersGroup.children, true);
+
+
+      for (const intersection of intersects) {
+        let object = intersection.object;
+        while (object && !object.userData.markerKey) object = object.parent;
+        if (!object) continue;
+
+        const data = this.markers.get(object.userData.markerKey);
+        if (!data) continue;
+
+        data.group.getWorldPosition(this._worldPos);
+        this._normal.copy(this._worldPos).normalize();
+        this._toCamera.copy(this.camera.position).sub(this._worldPos).normalize();
+        if (this._normal.dot(this._toCamera) <= 0.04) continue;
+
+        return data;
+      }
+
+      return null;
+  }
+
   _showTooltip(incident, clusterCount, clientX, clientY) {
     const meta = typeMeta(incident);
     const title = incident.title || incident.headline || 'Untitled report';
@@ -206,7 +208,7 @@ export class IncidentMarkers {
       ? `<div class="tooltip-vector">${escapeHtml(translationLine)}</div>`
       : '';
     const clusterNote = clusterCount > 1
-      ? `<div class="tooltip-more">${clusterCount} reports at this location · showing newest</div>`
+      ? `<div class="tooltip-more">${clusterCount} reports at these coordinates · click newest; country filter in Observatory</div>`
       : '';
 
     this.tooltip.innerHTML = `
@@ -419,7 +421,7 @@ export class IncidentMarkers {
    * Replaces the marker set with the latest located snapshot.
    * Reports at the same coordinates are grouped into one cluster marker.
    */
-  syncSnapshot(incidents, { animateLatest = 0 } = {}) {
+  syncSnapshot(incidents, { animateLatest = 0, selectedIncidentId = this.selectedIncidentId } = {}) {
     const located = (Array.isArray(incidents) ? incidents : [])
       .filter(hasUsableLocation)
       .sort((a, b) => timeValue(b) - timeValue(a));
@@ -431,23 +433,26 @@ export class IncidentMarkers {
       grouped.get(key).push(incident);
     }
 
-    const targetClusters = [...grouped.entries()].slice(0, MAX_SNAPSHOT_MARKERS);
+    this.selectedIncidentId = located.some(incident => incident.id === selectedIncidentId) ? selectedIncidentId : null;
+    const entries = [...grouped.entries()];
+    // Explicit selection of an older report has priority, but never exceeds cap.
+    const selectedIndex = entries.findIndex(([,items]) => items.some(item=>item.id === this.selectedIncidentId));
+    if (selectedIndex >= MAX_SNAPSHOT_MARKERS) entries.unshift(...entries.splice(selectedIndex,1));
+    const targetClusters = entries.slice(0, MAX_SNAPSHOT_MARKERS);
     const targetKeys = new Set(targetClusters.map(([key]) => key));
-
-    for (const [key, data] of [...this.markers.entries()]) {
-      if (!targetKeys.has(key) && !this._markerIsSelected(data)) {
-        this._removeMarker(key);
-      }
+    const selected = this.selectedIncidentId;
+    for (const key of [...this.markers.keys()]) {
+      if (!targetKeys.has(key)) this._removeMarker(key);
     }
+    this.selectedIncidentId = selected;
+    this._hideTooltip();
 
     const animateIds = new Set(located.slice(0, Math.max(0, animateLatest)).map((incident) => incident.id));
     for (const [key, clusterIncidents] of targetClusters) {
       const existing = this.markers.get(key);
       if (existing) {
         this._updateClusterData(existing, clusterIncidents);
-        if (this._markerIsSelected(existing)) {
-          this._applySelectionStyle(existing, true);
-        }
+        this._applySelectionStyle(existing, this._markerIsSelected(existing));
         continue;
       }
       this._createCluster(key, clusterIncidents, {
@@ -456,6 +461,13 @@ export class IncidentMarkers {
     }
 
     this._enforceMarkerLimit();
+    this.selectIncident(this.selectedIncidentId);
+    return {
+      totalClusters: grouped.size,
+      displayedClusters: this.markers.size,
+      locatedReports: located.length,
+      plottedReports: [...this.markers.values()].reduce((total, marker) => total + marker.incidents.length, 0)
+    };
   }
 
   /**

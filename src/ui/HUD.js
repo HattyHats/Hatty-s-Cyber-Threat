@@ -8,11 +8,95 @@ import {
   formatClockUTC,
   formatNumber,
   formatShortUTC,
-  formatUTCDateTime
+  formatUTCDateTime,
+  reportTimestamp
 } from './format.js';
 
 const HOUR_MS = 60 * 60 * 1000;
 const HISTORY_HOURS = 24;
+
+// GitHub Pages refreshes on a roughly five-minute schedule, which is not
+// guaranteed. Once a successful source poll is 15 minutes old, never use
+// green "current" indicators on its behalf.
+export const STALE_AFTER_MS = 15 * 60_000;
+const CLOCK_SKEW_MS = 60_000;
+
+function ageLabel(timestamp, now) {
+  if (timestamp === null) return 'not known';
+  const elapsed = now - timestamp;
+  if (elapsed < 0) return 'future-dated';
+  const minutes = Math.floor(elapsed / 60_000);
+  if (minutes < 1) return 'less than 1 min ago';
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} hr ago`;
+  return `${Math.floor(hours / 24)} d ago`;
+}
+
+function displayTime(timestamp, now) {
+  return timestamp === null ? 'Not recorded' :
+    `${formatUTCDateTime(timestamp)} (${ageLabel(timestamp, now)})`;
+}
+
+function latestTimestamp(...timestamps) {
+  const valid = timestamps.filter((value) => value !== null);
+  return valid.length ? Math.max(...valid) : null;
+}
+
+/** Pure source status model shared by the HUD and tests. */
+export function deriveSourceHealth(sources, generatedAt, now = Date.now(), connectionState = 'live', loading = false) {
+  const generatedMs = reportTimestamp(generatedAt);
+  const snapshotStale = generatedMs !== null && now - generatedMs >= STALE_AFTER_MS;
+  const invalidSnapshotTime = generatedMs !== null && generatedMs > now + CLOCK_SKEW_MS;
+  const checked = (Array.isArray(sources) ? sources : []).map((source) => {
+    const success = reportTimestamp(source?.lastSuccessAt);
+    const errorAt = reportTimestamp(source?.lastErrorAt);
+    // Older snapshots omit lastAttemptAt; preserve the best observed data.
+    const attempt = latestTimestamp(reportTimestamp(source?.lastAttemptAt), success, errorAt);
+    const timeCredible = success !== null && success <= now + CLOCK_SKEW_MS &&
+      (generatedMs === null || success <= generatedMs + CLOCK_SKEW_MS);
+    const recentSuccess = timeCredible && now - success < STALE_AFTER_MS;
+    let status, label;
+    if (source?.status === 'offline') {
+      status = 'offline'; label = 'UNAVAILABLE';
+    } else if (source?.status === 'degraded' || (errorAt !== null && (success === null || errorAt > success))) {
+      status = 'degraded'; label = 'LAST POLL FAILED';
+    } else if (source?.status === 'online' && timeCredible && recentSuccess && !snapshotStale && !invalidSnapshotTime) {
+      status = 'fresh'; label = 'CURRENT';
+    } else if (source?.status === 'online' && timeCredible) {
+      status = 'stale'; label = 'STALE';
+    } else {
+      status = 'unknown'; label = 'NOT CONFIRMED';
+    }
+    return { source, success, attempt, errorAt, status, label };
+  });
+  const fresh = checked.filter(entry => entry.status === 'fresh').length;
+  const total = checked.length;
+  const credible = timestamp => timestamp !== null && timestamp <= now + CLOCK_SKEW_MS &&
+    (generatedMs === null || timestamp <= generatedMs + CLOCK_SKEW_MS) ? timestamp : null;
+  const lastSuccessMs = latestTimestamp(...checked.map(entry => credible(entry.success)));
+  const lastAttemptMs = latestTimestamp(...checked.map(entry => credible(entry.attempt)));
+  let status = 'loading';
+  if (connectionState === 'offline' || (connectionState === 'reconnecting' && generatedMs === null)) status = 'offline';
+  else if (connectionState === 'reconnecting') status = 'reconnecting';
+  else if (loading || connectionState === 'connecting' || connectionState === 'idle' || generatedMs === null) status = 'loading';
+  else if (snapshotStale || invalidSnapshotTime) status = 'stale';
+  else if (total > 0 && fresh === total) status = 'current';
+  else if (fresh > 0) status = 'partial';
+  else status = 'unavailable';
+  return { status, snapshotStale, invalidSnapshotTime, generatedMs, lastSuccessMs, lastAttemptMs, checked, fresh, total };
+}
+
+const HEALTH_LABELS = {
+  loading: ['LOADING REPORT DATA', 'LOADING', 'cyan', 'mode-loading'],
+  offline: ['DATA UNAVAILABLE · RETRYING', 'OFFLINE', 'red', 'mode-offline'],
+  reconnecting: ['REFRESH FAILED · LAST SNAPSHOT', 'RETRYING', 'yellow', 'mode-degraded'],
+  stale: ['SNAPSHOT OUTDATED', 'STALE', 'yellow', 'mode-degraded'],
+  current: ['REPORT DATA CURRENT', 'CURRENT', 'green', 'mode-live'],
+  partial: ['SOURCE DATA PARTIAL', 'PARTIAL', 'yellow', 'mode-degraded'],
+  unavailable: ['NO RECENT SOURCE SUCCESS', 'STALE', 'red', 'mode-offline']
+};
+
 
 /**
  * Clamp a tooltip to the visible globe area. It stays right of the feed panel
@@ -73,11 +157,15 @@ export class HUDController {
     this.generatedAt = null;
     this.connectionState = 'connecting';
     this.loading = true;
+    this.requestState = {};
+    this._healthRenderKey = null;
+    this._lastHour = null;
 
     this.sparklineCanvas = elements.sparklineCanvas;
     this.sparklineCtx = this.sparklineCanvas ? this.sparklineCanvas.getContext('2d') : null;
 
     this._initControls();
+    this._initSourceHealth();
     this._startClock();
   }
 
@@ -119,6 +207,12 @@ export class HUDController {
       if (this.elements.clockEl) {
         this.elements.clockEl.textContent = `${formatClockUTC()} UTC`;
       }
+      // Age the health badge even without a changed snapshot or if a request
+      // cannot complete. A static snapshot never becomes fresh by download.
+      this._updateFeedIndicator();
+      const hour = Math.floor(Date.now() / HOUR_MS);
+      if (this._lastHour !== null && hour !== this._lastHour && this.incidents.length) this._recompute();
+      this._lastHour = hour;
     };
     updateTime();
     setInterval(updateTime, 1000);
@@ -150,8 +244,8 @@ export class HUDController {
         this.countryCounts.set(country, (this.countryCounts.get(country) || 0) + 1);
       }
 
-      const reportedMs = new Date(incident.reportedAt).getTime();
-      if (!Number.isNaN(reportedMs)) {
+      const reportedMs = reportTimestamp(incident.reportedAt);
+      if (reportedMs !== null && reportedMs <= now.getTime()) {
         const reportedHourStart = Math.floor(reportedMs / HOUR_MS) * HOUR_MS;
         const hoursAgo = Math.round((currentHourStart - reportedHourStart) / HOUR_MS);
         if (hoursAgo >= 0 && hoursAgo < HISTORY_HOURS) {
@@ -265,42 +359,103 @@ export class HUDController {
     ctx.fill();
   }
 
+  _initSourceHealth() {
+    const original = this.elements.feedIndicatorEl;
+    if (!original) return;
+    // Keep the original header ID and styling, but expose a real keyboard-
+    // operable button. The header's center is hidden on small screens, so a
+    // second compact control is shown alongside the mobile controls.
+    const indicator = original.tagName === 'BUTTON' ? original : document.createElement('button');
+    if (indicator !== original) {
+      indicator.id = original.id;
+      indicator.className = original.className;
+      original.replaceWith(indicator);
+      this.elements.feedIndicatorEl = indicator;
+    }
+    indicator.type = 'button';
+    indicator.title = 'Open report source health';
+    const mobile = document.createElement('button');
+    mobile.id = 'source-health-mobile';
+    mobile.type = 'button';
+    mobile.title = 'Open report source health';
+    mobile.className = 'feed-indicator source-health-mobile mode-loading';
+    const audio = this.elements.audioBtn;
+    if (audio?.parentNode) audio.parentNode.insertBefore(mobile, audio);
+    this.healthButtons = [indicator, mobile];
+    for (const button of this.healthButtons) {
+      button.setAttribute('aria-haspopup', 'dialog');
+      button.setAttribute('aria-controls', 'source-health-dialog');
+      button.setAttribute('aria-expanded', 'false');
+      const dot = document.createElement('span');
+      dot.className = 'live-dot cyan';
+      dot.setAttribute('aria-hidden', 'true');
+      const text = document.createElement('span');
+      text.className = 'indicator-text';
+      text.textContent = button === mobile ? 'LOADING' : 'LOADING REPORT DATA';
+      button.replaceChildren(dot, text);
+      button.addEventListener('click', () => this._openSourceHealth(button));
+    }
+
+    const dialog = document.createElement('dialog');
+    dialog.id = 'source-health-dialog';
+    dialog.className = 'source-health-dialog';
+    dialog.setAttribute('aria-labelledby', 'source-health-title');
+    dialog.innerHTML = `
+      <div class="source-health-shell">
+        <header class="source-health-heading">
+          <div>
+            <span class="source-health-kicker">PUBLIC REPORT COVERAGE</span>
+            <h2 id="source-health-title">Source health</h2>
+          </div>
+          <button type="button" class="source-health-close" aria-label="Close source health">✕</button>
+        </header>
+        <div class="source-health-body">
+          <p class="source-health-note">A downloaded snapshot is not a live attack stream. The site checks for newly published data regularly; GitHub Pages is scheduled to generate snapshots about every five minutes, but updates may be delayed. A source is current only when its most recent successful check is less than 15 minutes old.</p>
+          <div class="source-health-overview"></div>
+          <h3>Feed coverage</h3>
+          <div class="source-health-list" aria-label="Individual source status"></div>
+          <p class="source-health-note">Report totals count published entries, including separately labeled unverified claims and potentially multiple reports of one event. They are not a worldwide attack count or proof that an allegation is true.</p>
+        </div>
+      </div>`;
+    document.body.appendChild(dialog);
+    this.healthDialog = dialog;
+    this.healthOverview = dialog.querySelector('.source-health-overview');
+    this.healthList = dialog.querySelector('.source-health-list');
+    dialog.querySelector('.source-health-close').addEventListener('click', () => dialog.close());
+    dialog.addEventListener('close', () => {
+      for (const button of this.healthButtons) button.setAttribute('aria-expanded', 'false');
+      this.healthOpener?.focus();
+      this.healthOpener = null;
+    });
+    dialog.addEventListener('click', (event) => {
+      if (event.target === dialog) dialog.close();
+    });
+  }
+
+  _openSourceHealth(button) {
+    if (!this.healthDialog || this.healthDialog.open) return;
+    this.healthOpener = button;
+    this._healthRenderKey = null;
+    this._updateFeedIndicator();
+    this.healthDialog.showModal();
+    for (const control of this.healthButtons) control.setAttribute('aria-expanded', 'true');
+    // Ensure data is refreshed on opening even though the dialog wasn't yet
+    // visible during the first badge update.
+    this._updateFeedIndicator();
+    this.healthDialog.querySelector('.source-health-close').focus();
+  }
+
   updateSources(sources, stats, generatedAt) {
     this.sources = Array.isArray(sources) ? sources : [];
     this.sourceStats = stats || null;
-    if (generatedAt) this.generatedAt = generatedAt;
+    this.generatedAt = generatedAt || null;
+    this._healthRenderKey = null;
+    this._updateFeedIndicator();
+  }
 
-    const online = this.sources.filter((source) => source.status === 'online').length;
-    const total = this.sources.length;
-    const lastSuccessMs = Math.max(
-      0,
-      ...this.sources
-        .map((source) => new Date(source.lastSuccessAt).getTime())
-        .filter((value) => Number.isFinite(value))
-    );
-
-    if (this.elements.sourcesOnlineEl) {
-      this.elements.sourcesOnlineEl.textContent = `${online} / ${total}`;
-      this.elements.sourcesOnlineEl.style.color = total > 0 && online === total
-        ? '#00ff9d'
-        : online > 0
-          ? '#ffcc00'
-          : '#ff0055';
-      this.elements.sourcesOnlineEl.title = this.sources
-        .map((source) => `${source.label || source.name}: ${source.status}`)
-        .join('\n');
-    }
-
-    if (this.elements.lastSyncEl) {
-      if (lastSuccessMs > 0) {
-        this.elements.lastSyncEl.textContent = formatClockUTC(new Date(lastSuccessMs));
-        this.elements.lastSyncEl.title = formatUTCDateTime(lastSuccessMs);
-      } else {
-        this.elements.lastSyncEl.textContent = '—';
-        this.elements.lastSyncEl.title = 'No successful feed sync yet';
-      }
-    }
-
+  updateRequest(state = {}) {
+    this.requestState = state;
+    this._healthRenderKey = null;
     this._updateFeedIndicator();
   }
 
@@ -318,50 +473,86 @@ export class HUDController {
     const indicator = this.elements.feedIndicatorEl;
     if (!indicator) return;
 
-    const online = this.sources.filter((source) => source.status === 'online').length;
-    const total = this.sources.length;
-    const totalIncidents = this.incidents.length;
-    const located = this.locatedCount || 0;
-
-    let dotClass = 'cyan';
-    let modeClass = 'mode-loading';
-    let text = 'LOADING REPORT DATA…';
-
-    if (this.connectionState === 'offline') {
-      dotClass = 'red';
-      modeClass = 'mode-offline';
-      text = 'REPORT DATA UNAVAILABLE — RETRYING…';
-    } else if (this.connectionState === 'connecting' || this.connectionState === 'reconnecting') {
-      dotClass = 'yellow';
-      modeClass = 'mode-loading';
-      text = this.connectionState === 'reconnecting'
-        ? 'RECONNECTING FOR REPORT DATA…'
-        : 'LOADING REPORT DATA…';
-    } else if (this.loading) {
-      dotClass = 'cyan';
-      modeClass = 'mode-loading';
-      text = 'LOADING REPORTED INCIDENTS FROM PUBLIC FEEDS…';
-    } else if (totalIncidents === 0) {
-      dotClass = 'yellow';
-      modeClass = 'mode-degraded';
-      text = 'CONNECTED — WAITING FOR FIRST REPORT';
-    } else if (total > 0 && online === total) {
-      dotClass = 'green';
-      modeClass = 'mode-live';
-      text = `LIVE FEEDS · ${formatNumber(totalIncidents)} REPORTS · ${formatNumber(located)} LOCATED`;
-    } else if (online > 0) {
-      dotClass = 'yellow';
-      modeClass = 'mode-degraded';
-      text = `FEEDS DEGRADED · ${online}/${total} ONLINE · SHOWING LAST REPORTS`;
-    } else {
-      dotClass = 'red';
-      modeClass = 'mode-offline';
-      text = 'FEEDS OFFLINE · RETRYING…';
+    const now = Date.now();
+    const health = deriveSourceHealth(this.sources, this.generatedAt, now, this.connectionState, this.loading);
+    const [label, short, dotClass, modeClass] = HEALTH_LABELS[health.status];
+    const desktopText = health.total && ['current', 'partial'].includes(health.status)
+      ? `${label} · ${health.fresh}/${health.total}` : label;
+    for (const button of this.healthButtons || [indicator]) {
+      const mobile = button.id === 'source-health-mobile';
+      const buttonClass = `feed-indicator ${mobile ? 'source-health-mobile ' : ''}${modeClass}`;
+      if (button.className !== buttonClass) button.className = buttonClass;
+      const dot = button.querySelector('.live-dot');
+      const text = button.querySelector('.indicator-text');
+      if (dot && dot.className !== `live-dot ${dotClass}`) dot.className = `live-dot ${dotClass}`;
+      const nextText = mobile ? short : desktopText;
+      if (text && text.textContent !== nextText) text.textContent = nextText;
+      const accessible = `Source health: ${label.toLowerCase()}. Open source status details.`;
+      if (button.getAttribute('aria-label') !== accessible) button.setAttribute('aria-label', accessible);
     }
 
-    indicator.className = `feed-indicator ${modeClass}`;
-    indicator.innerHTML = `<span class="live-dot ${dotClass}"></span><span class="indicator-text"></span>`;
-    const textEl = indicator.querySelector('.indicator-text');
-    if (textEl) textEl.textContent = text;
+    const count = this.elements.sourcesOnlineEl;
+    if (count) {
+      const display = `${health.fresh} / ${health.total}`;
+      if (count.textContent !== display) count.textContent = display;
+      count.style.color = health.total && health.fresh === health.total ? '#00ff9d' : health.fresh ? '#ffcc00' : '#ff0055';
+      count.title = 'Sources with a successful recent check in the downloaded snapshot';
+    }
+    const last = this.elements.lastSyncEl;
+    if (last) {
+      last.textContent = health.lastSuccessMs === null ? '—' : formatClockUTC(health.lastSuccessMs);
+      last.title = displayTime(health.lastSuccessMs, now);
+    }
+
+    if (this.healthDialog?.open) {
+      const renderKey = `${Math.floor(now / 60_000)}|${health.status}|${health.checked.map(entry => entry.status).join(',')}`;
+      if (renderKey !== this._healthRenderKey) {
+        this._healthRenderKey = renderKey;
+        this._renderSourceHealth(health, now);
+      }
+    }
+  }
+
+  _renderSourceHealth(health, now) {
+    const statusLabel = HEALTH_LABELS[health.status][0];
+    const browserAttempt = reportTimestamp(this.requestState.lastAttemptAt);
+    const browserSuccess = reportTimestamp(this.requestState.lastSuccessAt);
+    const browserError = reportTimestamp(this.requestState.lastErrorAt);
+    const transportLabel = ['offline', 'reconnecting'].includes(this.connectionState)
+      ? 'Latest browser refresh failed. Keeping any previously loaded reports.'
+      : browserSuccess === null ? 'Waiting for a successful download.'
+        : 'Downloaded a snapshot successfully. This does not prove sources are current.';
+
+    this.healthOverview.innerHTML = `
+      <div class="source-health-summary-status"><strong>${escapeHtml(statusLabel)}</strong><span>${health.fresh} / ${health.total} sources current</span></div>
+      <dl class="source-health-metadata">
+        <div><dt>Snapshot generated</dt><dd>${escapeHtml(displayTime(health.generatedMs, now))}</dd></div>
+        <div><dt>Latest feed attempt</dt><dd>${escapeHtml(displayTime(health.lastAttemptMs, now))}</dd></div>
+        <div><dt>Latest feed success</dt><dd>${escapeHtml(displayTime(health.lastSuccessMs, now))}</dd></div>
+        <div><dt>Browser download attempt</dt><dd>${escapeHtml(displayTime(browserAttempt, now))}</dd></div>
+        <div><dt>Browser download success</dt><dd>${escapeHtml(displayTime(browserSuccess, now))}</dd></div>
+        ${browserError === null ? '' : `<div><dt>Browser refresh failure</dt><dd>${escapeHtml(displayTime(browserError, now))}</dd></div>`}
+      </dl>
+      <p class="source-health-note">${escapeHtml(transportLabel)} ${health.snapshotStale ? 'Snapshot is 15 minutes old or older.' : ''}</p>`;
+
+    this.healthList.innerHTML = health.checked.length ? health.checked.map(({ source, status, label, attempt, success, errorAt }) => {
+      const included = Number.isFinite(source?.accepted) ? String(source.accepted) : 'Not recorded';
+      const errorMessage = typeof source?.lastError === 'string' && source.lastError.trim()
+        ? source.lastError.slice(0, 180) : 'Unspecified error';
+      return `
+        <article class="source-health-row">
+          <div class="source-health-row-head">
+            <h4>${escapeHtml(source?.label || source?.name || 'Public source')}</h4>
+            <span class="source-health-badge is-${status}">${escapeHtml(label)}</span>
+          </div>
+          <dl class="source-health-metadata">
+            <div><dt>Feed attempt</dt><dd>${escapeHtml(displayTime(attempt, now))}</dd></div>
+            <div><dt>Last success</dt><dd>${escapeHtml(displayTime(success, now))}</dd></div>
+            <div><dt>Report entries from last successful poll</dt><dd>${escapeHtml(included)}</dd></div>
+            ${errorAt !== null ? `<div><dt>Last failure</dt><dd>${escapeHtml(displayTime(errorAt, now))}</dd></div>` : ''}
+          </dl>
+          ${errorAt !== null ? `<p class="source-health-error">${escapeHtml(errorMessage)}</p>` : ''}
+        </article>`;
+    }).join('') : '<p class="source-health-note">No source status has been downloaded yet.</p>';
   }
 }

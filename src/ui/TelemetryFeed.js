@@ -13,8 +13,8 @@ import {
   translationLabel,
   typeMeta
 } from './format.js';
+import { FILTER_DEFAULTS, coordinateKey, matchesObservatory, publishedTime } from './Observatory.js';
 
-const MAX_STORED_ITEMS = 1000;
 const MAX_RENDERED_ITEMS = 80;
 
 export class TelemetryFeed {
@@ -29,11 +29,24 @@ export class TelemetryFeed {
     this.filterGroup = feedContainer.querySelector('.filter-group');
     this.pauseBtn = feedContainer.querySelector('.feed-pause-btn');
     this.coverageEl = feedContainer.querySelector('.feed-coverage');
+    this.prevPage = feedContainer.querySelector('.feed-page-prev');
+    this.nextPage = feedContainer.querySelector('.feed-page-next');
+    this.pageNumber = feedContainer.querySelector('.feed-page-number');
+    this.mobileToggle = feedContainer.querySelector('.feed-mobile-toggle');
+    this.clusterButton = feedContainer.querySelector('.feed-cluster-btn');
+    this.onViewChange = callbacks.onViewChange || (() => {});
+    this.onResetObservatory = callbacks.onResetObservatory || (() => {});
 
     this.onSelectAttack = callbacks.onSelectAttack || (() => {});
     this.onSoundClick = callbacks.onSoundClick || (() => {});
 
     this.incidents = [];
+    this.pendingIncidents = null;
+    this.observatoryFilters = { ...FILTER_DEFAULTS };
+    this.currentPage = 0;
+    this.clusterCandidate = null;
+    this.clusterFilter = null;
+    this.lastRenderSignature = null;
     this.selectedIncidentId = null;
     this.activeFilter = 'ALL';
     this.searchQuery = '';
@@ -49,7 +62,7 @@ export class TelemetryFeed {
     if (this.searchInput) {
       this.searchInput.addEventListener('input', (event) => {
         this.searchQuery = event.target.value.toLowerCase().trim();
-        this._renderFilteredList();
+        this._filtersChanged();
       });
     }
 
@@ -61,9 +74,10 @@ export class TelemetryFeed {
         this.onSoundClick();
         for (const chip of this.filterGroup.querySelectorAll('.filter-chip')) {
           chip.classList.toggle('active', chip === button);
+          chip.setAttribute('aria-pressed', String(chip === button));
         }
         this.activeFilter = button.dataset.filter || 'ALL';
-        this._renderFilteredList();
+        this._filtersChanged();
       });
     }
 
@@ -72,15 +86,26 @@ export class TelemetryFeed {
         this.onSoundClick();
         this.isPaused = !this.isPaused;
         if (!this.isPaused) {
+          if (this.pendingIncidents) this.incidents = this.pendingIncidents;
+          this.pendingIncidents = null;
           this.pendingCount = 0;
           this.autoScroll = true;
-          this._renderFilteredList();
+          this._renderFilteredList({ resetScroll: true });
+          this.onViewChange();
           if (this.listElement) this.listElement.scrollTop = 0;
         }
         this._updatePauseButton();
       });
     }
 
+    this.clusterButton?.addEventListener('click', () => {
+      this.clusterFilter = this.clusterFilter ? null : this.clusterCandidate;
+      this._filtersChanged();
+    });
+    this.prevPage?.addEventListener('click', () => this._changePage(-1));
+    this.nextPage?.addEventListener('click', () => this._changePage(1));
+    this.mobileToggle?.addEventListener('click', () => this.setMobileExpanded(!this.container.classList.contains('mobile-feed-open')));
+    for (const chip of this.filterGroup?.querySelectorAll('.filter-chip') || []) chip.setAttribute('aria-pressed', String(chip.dataset.filter === this.activeFilter));
     if (this.listElement) {
       this.listElement.addEventListener('scroll', () => {
         this.autoScroll = this.listElement.scrollTop < 40;
@@ -110,33 +135,79 @@ export class TelemetryFeed {
     }
   }
 
-  _sortIncidents() {
-    this.incidents.sort((a, b) => new Date(b.reportedAt) - new Date(a.reportedAt));
+  setMobileExpanded(expanded) {
+    this.container.classList.toggle('mobile-feed-open', Boolean(expanded));
+    if (this.mobileToggle) {
+      this.mobileToggle.setAttribute('aria-expanded', String(Boolean(expanded)));
+      this.mobileToggle.textContent = expanded ? 'Hide feed' : 'View feed';
+    }
+  }
+
+  _changePage(delta) {
+    this.currentPage += delta;
+    this._renderFilteredList({ resetScroll: true });
+  }
+
+  _filtersChanged() {
+    this.currentPage = 0;
+    this._renderFilteredList({ resetScroll: true });
+    this.onViewChange();
+  }
+
+  setObservatoryFilters(filters, { resetAll = false, notify = true } = {}) {
+    this.observatoryFilters = { ...FILTER_DEFAULTS, ...filters };
+    this.clusterFilter = null;
+    this.clusterCandidate = null;
+    if (resetAll) {
+      this.activeFilter = 'ALL';
+      this.searchQuery = '';
+      if (this.searchInput) this.searchInput.value = '';
+      for (const chip of this.filterGroup?.querySelectorAll('.filter-chip') || []) {
+        const selected = chip.dataset.filter === 'ALL';
+        chip.classList.toggle('active', selected);
+        chip.setAttribute('aria-pressed', String(selected));
+      }
+    }
+    this.currentPage = 0;
+    this._renderFilteredList({ resetScroll: true });
+    if (notify) this.onViewChange();
+  }
+
+  setClusterCandidate(incident) {
+    this.clusterCandidate = coordinateKey(incident);
+    this._updateClusterButton();
+  }
+
+  _updateClusterButton() {
+    if (!this.clusterButton) return;
+    const count = this.clusterCandidate
+      ? this.incidents.filter(i => this._matchesFilter(i, Date.now(), true) && coordinateKey(i) === this.clusterCandidate).length : 0;
+    this.clusterButton.hidden = !this.clusterFilter && count < 2;
+    this.clusterButton.textContent = this.clusterFilter ? 'Clear location cluster ×' : `Browse ${count} reports at these coordinates →`;
+  }
+
+  getFilteredIncidents(now = Date.now()) {
+    return this.incidents.filter(incident => this._matchesFilter(incident, now));
   }
 
   setIncidents(incidents) {
-    const previousIds = new Set(this.incidents.map((incident) => incident.id));
-    this.incidents = Array.isArray(incidents) ? [...incidents] : [];
-    this._sortIncidents();
-    if (this.incidents.length > MAX_STORED_ITEMS) {
-      this.incidents.length = MAX_STORED_ITEMS;
-    }
-
+    const incoming = (Array.isArray(incidents) ? [...incidents] : []).sort((a,b) => (publishedTime(b) ?? -Infinity) - (publishedTime(a) ?? -Infinity));
     if (this.isPaused) {
-      const newCount = this.incidents.filter((incident) => !previousIds.has(incident.id)).length;
-      if (newCount > 0) {
-        this.pendingCount += newCount;
-        this._updatePauseButton();
-      }
+      const previousIds = new Set(this.incidents.map(incident => incident.id));
+      this.pendingIncidents = incoming;
+      this.pendingCount = incoming.filter(incident => !previousIds.has(incident.id)).length;
+      this._updatePauseButton();
       return;
     }
-
+    this.incidents = incoming;
     this.pendingCount = 0;
     this._updatePauseButton();
     this._renderFilteredList();
   }
 
-  _matchesFilter(incident) {
+  _matchesFilter(incident, now = Date.now(), ignoreCluster = false) {
+    if (!ignoreCluster && this.clusterFilter && coordinateKey(incident) !== this.clusterFilter) return false;
+    if (!matchesObservatory(incident, this.observatoryFilters, now)) return false;
     if (this.activeFilter !== 'ALL' && incident.kindGroup !== this.activeFilter) {
       return false;
     }
@@ -177,6 +248,9 @@ export class TelemetryFeed {
     const div = document.createElement('div');
     div.className = `feed-item ${meta.badgeClass} ${incident.id === this.selectedIncidentId ? 'selected' : ''}${fresh ? ' is-new' : ''}`;
     div.dataset.id = incident.id;
+    div.tabIndex = 0;
+    div.setAttribute('role','button');
+    div.setAttribute('aria-pressed', String(incident.id === this.selectedIncidentId));
 
     const title = incident.title || incident.headline || 'Untitled report';
     const showSubtitle = incident.headline && incident.headline !== title;
@@ -190,7 +264,7 @@ export class TelemetryFeed {
         : incident.sector
           ? `Sector: ${incident.sector}`
           : '';
-    const verificationLabel = incident.verification?.label || 'PUBLIC REPORT';
+    const verificationLabel = incident.legacyFilterReview ? 'ARCHIVED · REVIEW' : incident.verification?.label || 'PUBLIC REPORT';
     const tInfo = translationInfo(incident);
     const failedFieldsText = tInfo.failedFields.length ? ` · not translated: ${tInfo.failedFields.join(', ')}` : '';
     const translationTag = tInfo.untranslated
@@ -206,7 +280,7 @@ export class TelemetryFeed {
         <span class="feed-badge ${meta.badgeClass}">${escapeHtml(incident.typeLabel || meta.label)}</span>
         <span class="feed-source">${escapeHtml(sourceName)}</span>
         ${translationTag}
-        <span class="feed-time" data-timestamp="${escapeHtml(incident.reportedAt)}" title="${escapeHtml(formatUTCDateTime(incident.reportedAt))}">${escapeHtml(formatRelativeTime(incident.reportedAt))}</span>
+        <span class="feed-time" data-timestamp="${escapeHtml(incident.reportedAt || '')}" title="${escapeHtml(formatUTCDateTime(incident.reportedAt))}">${escapeHtml(formatRelativeTime(incident.reportedAt))}</span>
       </div>
       <div class="feed-title">${escapeHtml(title)}</div>
       ${showSubtitle ? `<div class="feed-subtitle">${escapeHtml(incident.headline)}</div>` : ''}
@@ -220,106 +294,96 @@ export class TelemetryFeed {
       </div>
     `;
 
-    div.addEventListener('click', () => {
+    const select = () => {
       this.onSoundClick();
       this.highlightItem(incident.id);
       this.onSelectAttack(incident);
+    };
+    div.addEventListener('click', select);
+    div.addEventListener('keydown', event => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        select();
+      }
     });
 
     return div;
   }
 
-  _updateCoverage(shown, matched) {
-    if (!this.coverageEl) return;
-    const total = this.incidents.length;
-    let text;
-
-    const matchWord = (count) => `${count} ${count === 1 ? 'MATCH' : 'MATCHES'}`;
-    const reportWord = (count) => `${count} ${count === 1 ? 'REPORT' : 'REPORTS'}`;
-
-    if (total === 0) {
-      text = 'NO REPORTS LOADED';
-    } else if (matched === 0) {
-      text = `0 MATCHES · ${total} TRACKED`;
-    } else if (matched !== total) {
-      text = shown < matched
-        ? `SHOWING ${shown} OF ${matchWord(matched)} · ${total} TRACKED`
-        : `${matchWord(matched)} · ${total} TRACKED`;
-    } else {
-      text = shown < total
-        ? `SHOWING ${shown} OF ${reportWord(total)} · SEARCH ALL`
-        : `${reportWord(total)} LOADED`;
+  _updateCoverage(start, end, matched) {
+    const pages = Math.max(1, Math.ceil(matched / MAX_RENDERED_ITEMS));
+    if (this.prevPage) this.prevPage.disabled = this.currentPage <= 0;
+    if (this.nextPage) this.nextPage.disabled = this.currentPage >= pages - 1;
+    if (this.pageNumber) this.pageNumber.textContent = `Page ${this.currentPage + 1} / ${pages}`;
+    if (this.coverageEl) {
+      const text = matched
+        ? `SHOWING ${start + 1}–${end} OF ${matched} MATCHING · ${this.incidents.length} RETAINED`
+        : this.incidents.length ? `NO MATCHES · ${this.incidents.length} RETAINED` : 'NO REPORTS LOADED';
+      if (this.coverageEl.textContent !== text) this.coverageEl.textContent = text;
     }
-
-    this.coverageEl.textContent = text;
   }
 
-  _renderFilteredList(freshId = null) {
+  _renderFilteredList({ resetScroll = false } = {}) {
     if (!this.listElement) return;
-
-    this.listElement.innerHTML = '';
-    const filtered = this.incidents.filter((incident) => this._matchesFilter(incident));
-
-    if (filtered.length === 0) {
+    const filtered = this.getFilteredIncidents();
+    this._updateClusterButton();
+    const pages = Math.max(1, Math.ceil(filtered.length / MAX_RENDERED_ITEMS));
+    this.currentPage = Math.max(0, Math.min(this.currentPage, pages - 1));
+    const start = this.currentPage * MAX_RENDERED_ITEMS;
+    const shown = filtered.slice(start, start + MAX_RENDERED_ITEMS);
+    const signature = JSON.stringify(shown);
+    this._updateCoverage(start, start + shown.length, filtered.length);
+    if (this.lastRenderSignature === signature) {
+      if (resetScroll) this.listElement.scrollTop = 0;
+      return;
+    }
+    this.lastRenderSignature = signature;
+    const focusedId = document.activeElement?.closest?.('.feed-item')?.dataset.id;
+    const scrollTop = resetScroll ? 0 : this.listElement.scrollTop;
+    this.listElement.replaceChildren();
+    if (!shown.length) {
       const empty = document.createElement('div');
       empty.className = 'feed-empty';
       empty.textContent = this.incidents.length === 0
         ? 'WAITING FOR REPORTED INCIDENTS…'
         : 'NO REPORTS MATCH THESE FILTERS.';
       this.listElement.appendChild(empty);
-      this._updateCoverage(0, 0);
       return;
     }
-
-    const shown = filtered.slice(0, MAX_RENDERED_ITEMS);
     const fragment = document.createDocumentFragment();
-    for (const incident of shown) {
-      fragment.appendChild(this._createItemElement(incident, incident.id === freshId));
-    }
+    for (const incident of shown) fragment.appendChild(this._createItemElement(incident));
     this.listElement.appendChild(fragment);
-    this._updateCoverage(shown.length, filtered.length);
+    this.listElement.scrollTop = scrollTop;
+    if (focusedId) this._findItemElement(focusedId)?.focus({ preventScroll: true });
   }
 
-  /**
-   * Makes sure a selected incident is visible, clearing filters if needed.
-   */
+  /** Explicit selection may jump to the older report's page. If outside the
+   * current filters (e.g. related report link), reset all view filters so the
+   * feed and globe remain consistent with the selected report. */
   revealIncident(incident) {
-    if (!incident?.id) return;
-
-    if (!this.incidents.some((item) => item.id === incident.id)) {
-      this.incidents.push(incident);
-      this._sortIncidents();
-      if (this.incidents.length > MAX_STORED_ITEMS) {
-        this.incidents.length = MAX_STORED_ITEMS;
-      }
-    }
-
-    let needsRender = false;
-    if (this.isPaused) {
+    if (!incident?.id) return false;
+    const paused = this.isPaused;
+    if (paused && !this.incidents.some(item => item.id === incident.id) && this.pendingIncidents) {
       this.isPaused = false;
+      this.incidents = this.pendingIncidents;
+      this.pendingIncidents = null;
       this.pendingCount = 0;
       this._updatePauseButton();
-      needsRender = true;
     }
-
+    if (!this.incidents.some(item => item.id === incident.id)) return false;
     if (!this._matchesFilter(incident)) {
-      this.activeFilter = 'ALL';
-      this.searchQuery = '';
-      if (this.searchInput) this.searchInput.value = '';
-      if (this.filterGroup) {
-        for (const chip of this.filterGroup.querySelectorAll('.filter-chip')) {
-          chip.classList.toggle('active', chip.dataset.filter === 'ALL');
-        }
-      }
-      needsRender = true;
+      this.setObservatoryFilters(FILTER_DEFAULTS, { resetAll: true, notify: false });
+      this.onResetObservatory();
     }
-
-    if (needsRender || !this._findItemElement(incident.id)) {
-      this._renderFilteredList();
-    }
-
-    this.autoScroll = true;
+    const filtered = this.getFilteredIncidents();
+    const index = filtered.findIndex(item => item.id === incident.id);
+    if (index === -1) return false;
+    this.currentPage = Math.floor(index / MAX_RENDERED_ITEMS);
+    this.selectedIncidentId = incident.id;
+    this._renderFilteredList();
     this.highlightItem(incident.id);
+    this.onViewChange();
+    return true;
   }
 
   _findItemElement(incidentId) {
@@ -338,6 +402,7 @@ export class TelemetryFeed {
     for (const el of items) {
       const isSelected = el.dataset.id === incidentId;
       el.classList.toggle('selected', isSelected);
+      el.setAttribute('aria-pressed', String(isSelected));
       if (isSelected) {
         el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }

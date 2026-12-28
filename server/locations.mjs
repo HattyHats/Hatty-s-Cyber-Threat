@@ -358,6 +358,10 @@ const VICTIM_WORDS = new Set([
 ]);
 
 const ACTOR_BEFORE_RE = /(?:hackers?|attackers?|gangs?|operatives?|criminals?|cybercriminals?|suspects?|nationals?|spies|actors?)\s+(?:(?:based|operating)\s+)?(?:in|from|out of)\s*$/;
+const ORIGIN_BEFORE_RE = /(?:linked|tied|attributed|connected|affiliated|traced)\s+(?:to|with)\s*$|(?:backed|sponsored|funded|controlled)\s+by\s*$|(?:according to|reported by|report by|coverage by|news from)\s*$/;
+const PUBLISHER_COLLISIONS = /^(?:times|post|tribune|herald|daily|journal)\b/;
+const LOCATION_RELATION_RE = /(?:\bin|\bat|\bacross|\bwithin)\s*$/;
+const INCIDENT_CONTEXT_RE = /\b(?:cyberattack|cyber attack|security incident|breach|breached|hacked|ransomware|attack|attacked|intrusion|compromised|stolen|leaked|outage|disruption|hackers? (?:hit|target(?:ed|s)?))\b/;
 
 function wordsAfterMatch(normalizedText, match, count = 3) {
   const rest = normalizedText.slice(match.index + match.entry.norm.length).trimStart();
@@ -366,12 +370,24 @@ function wordsAfterMatch(normalizedText, match, count = 3) {
 
 function isActorContext(normalizedText, match) {
   const before = normalizedText.slice(0, match.index);
-  if (ACTOR_BEFORE_RE.test(before)) return true;
+  const after = normalizedText.slice(match.index + match.entry.norm.length).trimStart();
+  if (ACTOR_BEFORE_RE.test(before) || ORIGIN_BEFORE_RE.test(before) || PUBLISHER_COLLISIONS.test(after)) return true;
+  if (/^(?:(?:state|government|nation)\s+)?(?:backed|sponsored|linked|aligned)\b/.test(after)) return true;
+  if (/\b(?:hackers?|gangs?|actor|actors?|attackers?|suspects?)\b[^.]{0,35}\b(?:linked|tied|attributed|connected|affiliated|traced)\s+(?:to|with)\s*$/.test(before)) return true;
   return wordsAfterMatch(normalizedText, match).some((word) => ACTOR_WORDS.has(word));
 }
 
-function hasVictimContext(normalizedText, match) {
-  return wordsAfterMatch(normalizedText, match).some((word) => VICTIM_WORDS.has(word));
+/** Names alone aren't evidence of the affected organization or its location. */
+function victimEvidence(normalizedText, match) {
+  if (!INCIDENT_CONTEXT_RE.test(normalizedText)) return 0;
+  const before = normalizedText.slice(0, match.index);
+  const after = normalizedText.slice(match.index + match.entry.norm.length).trimStart();
+  const following = wordsAfterMatch(normalizedText, match).filter(word => word !== 's' && word !== 'based');
+  if (following.slice(0, 2).some(word => VICTIM_WORDS.has(word))) return 3;
+  if (/\b(?:university|college|city|county|government|ministry|hospital|school|bank|municipality)\s+of\s*$/.test(before)) return 3;
+  if (/^s?\s*(?:was|were|has been|is|suffered|experienced|reported|disclosed|confirmed|hit|targeted)\b/.test(after)) return 2;
+  if (LOCATION_RELATION_RE.test(before) && /\b(?:victim|affected|targeted|hit|attack|attacked|breach|breached|hacked|incident|hospital|company|firm|school|government|headquartered|based)\b/.test(before.slice(-95))) return 2;
+  return 0;
 }
 
 function findMatches(normalizedText) {
@@ -430,19 +446,22 @@ export function matchLocation(title, summary) {
     const candidates = [];
     for (const match of findMatches(normalized)) {
       if (isActorContext(normalized, match)) continue;
-      candidates.push({ match, victim: hasVictimContext(normalized, match) });
+      const evidence = victimEvidence(normalized, match);
+      if (evidence) candidates.push({ match, evidence });
     }
     if (candidates.length === 0) continue;
 
     candidates.sort((a, b) => {
-      if (a.victim !== b.victim) return a.victim ? -1 : 1;
+      if (a.evidence !== b.evidence) return b.evidence - a.evidence;
       const rank = PRECISION_RANK[b.match.entry.precision] - PRECISION_RANK[a.match.entry.precision];
       if (rank !== 0) return rank;
       if (a.match.index !== b.match.index) return a.match.index - b.match.index;
       return b.match.entry.norm.length - a.match.entry.norm.length;
     });
-
-    return toLocation(candidates[0].match.entry);
+    // Multiple equally plausible affected countries don't justify one precise point.
+    if (candidates.some(candidate => candidate.evidence === candidates[0].evidence && candidate.match.entry.code !== candidates[0].match.entry.code)) return null;
+    const location = toLocation(candidates[0].match.entry);
+    return { ...location, inferred: true, note: 'Approximate affected location inferred from the wording of the public report. Not independently verified.' + (location.precision === 'city' ? '' : ' The marker is the country centroid.') };
   }
   return null;
 }

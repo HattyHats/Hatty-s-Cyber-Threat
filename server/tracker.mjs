@@ -5,8 +5,9 @@
  * updater (scripts/update-data.mjs), so both produce the same snapshot shape.
  */
 
-import { SOURCES, normalizeSourceItems } from './feeds.mjs';
+import { SOURCES, normalizeSourceItems, canonicalReportUrl, parseReportedAt, omitMarkedAiReport, isIncidentReport } from './feeds.mjs';
 import { translationService } from './translate.mjs';
+import { matchLocation } from './locations.mjs';
 
 export const MAX_STORED_INCIDENTS = 700;
 export const MAX_FEED_BYTES = 3_000_000;
@@ -17,8 +18,10 @@ export function createSourceState(source) {
     name: source.name,
     label: source.label,
     homepage: source.homepage,
+    sourceType: source.sourceType || 'news',
     status: 'connecting',
     lastSuccessAt: null,
+    lastAttemptAt: null,
     lastError: null,
     lastErrorAt: null,
     itemCount: 0,
@@ -39,10 +42,12 @@ function restoreSourceState(previous, source) {
   const knownStatuses = new Set(['online', 'degraded', 'offline', 'connecting']);
   if (knownStatuses.has(previous.status)) state.status = previous.status;
   state.lastSuccessAt = stringOrNull(previous.lastSuccessAt);
+  state.lastAttemptAt = stringOrNull(previous.lastAttemptAt) || [state.lastSuccessAt, stringOrNull(previous.lastErrorAt)].filter(Boolean).sort().pop() || null;
   state.lastError = stringOrNull(previous.lastError);
   state.lastErrorAt = stringOrNull(previous.lastErrorAt);
   if (Number.isFinite(previous.itemCount)) state.itemCount = previous.itemCount;
   if (Number.isFinite(previous.accepted)) state.accepted = previous.accepted;
+  if (Number.isInteger(previous.failureCount) && previous.failureCount >= 0) state.failureCount = previous.failureCount;
   return state;
 }
 
@@ -120,11 +125,83 @@ async function fetchSourceXml(source, fetchImpl, maxBytes = MAX_FEED_BYTES) {
     }
 
     const xml = await readTextWithLimit(response, maxBytes);
-    if (!xml || xml.length < 80) throw new Error('Empty feed response');
+    if (!xml || !xml.trim()) throw new Error('Empty feed response');
+    if (/text\/html/i.test(response.headers.get('content-type') || '')) throw new Error('HTML response, not RSS/Atom XML');
     return xml;
   } finally {
     clearTimeout(timer);
   }
+}
+
+function millis(value) {
+  return typeof value === 'string' && value ? Date.parse(value) : NaN;
+}
+
+export function reportSortTime(incident) {
+  const published = millis(incident?.reportedAt);
+  if (Number.isFinite(published)) return published;
+  const observed = millis(incident?.firstSeenAt);
+  return Number.isFinite(observed) ? observed : 0;
+}
+
+function reportIdentity(incident) {
+  const sourceId = incident.sourceId || incident.source?.id;
+  const url = canonicalReportUrl(incident.source?.url);
+  const verification = incident.verification?.status || (incident.kind === 'ransomware_claim' ? 'unverified-claim' : 'reported');
+  return sourceId && url ? JSON.stringify([sourceId, verification, url]) : null;
+}
+
+function originalText(incident, field) {
+  return incident.original && Object.hasOwn(incident.original, field) ? incident.original[field] : incident[field];
+}
+
+function sourceSignature(incident) {
+  return JSON.stringify([
+    ...['title', 'headline', 'summary', 'victim'].map(field => originalText(incident, field) ?? null),
+    incident.kind, incident.group, incident.sector, incident.dataSize,
+    // Translation may add an inferred location; don't retranslate on each poll.
+    incident.location && !incident.location.inferred ? incident.location.countryCode : null,
+    incident.reportedAt, incident.verification?.status, incident.source?.via, incident.summaryProvenance
+  ]);
+}
+
+function restoreIncident(incident, now) {
+  incident = omitMarkedAiReport(incident);
+  const previousDate = parseReportedAt(incident.reportedAt, now);
+  // Earlier builds replaced missing publication times with the poll time.
+  // Equality with firstSeen is the detectable legacy ambiguity; don't claim
+  // the fabricated value as publication. Other legacy dates cannot be audited
+  // automatically unless the publisher is polled again.
+  const reportedAt = incident.reportDateStatus === 'unknown' ||
+    (!incident.reportDateStatus && previousDate && previousDate === incident.firstSeenAt) ? null : previousDate;
+  let location = incident.location || null;
+  if (incident.kind === 'ransomware_claim') {
+    if (!location?.note?.startsWith('Country reported by the source.')) location = null;
+  } else if (!location?.note?.startsWith('Country reported by the source.')) {
+    location = matchLocation(incident.headline || incident.title, `${incident.title || ''} ${incident.summary || ''}`);
+  }
+  return {
+    ...incident,
+    ...(SOURCES.find(source => source.id === (incident.sourceId || incident.source?.id))?.parser === 'news' && !isIncidentReport(incident.original?.headline || incident.headline || incident.title) ? { legacyFilterReview: true } : {}),
+    reportedAt,
+    reportDateStatus: reportedAt ? 'published' : 'unknown',
+    location,
+    country: location?.country || null,
+    countryCode: location?.countryCode || null
+  };
+}
+
+export function validateSnapshot(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object' || !Array.isArray(snapshot.incidents) ||
+      !Array.isArray(snapshot.sources) || !Number.isFinite(millis(snapshot.generatedAt)) ||
+      snapshot.sources.some(source => !source || typeof source.id !== 'string' || !source.id) ||
+      new Set(snapshot.sources.map(source => source.id)).size !== snapshot.sources.length ||
+      snapshot.incidents.some(incident => !incident || typeof incident.id !== 'string' || !incident.id ||
+        !incident.source || typeof (incident.sourceId || incident.source.id) !== 'string') ||
+      new Set(snapshot.incidents.map(incident => incident.id)).size !== snapshot.incidents.length) {
+    throw new Error('Invalid previous report snapshot; refusing to replace history');
+  }
+  return snapshot;
 }
 
 export class TrackerStore {
@@ -142,6 +219,7 @@ export class TrackerStore {
 
     /** @type {Map<string, object>} */
     this.incidents = new Map();
+    this.incidentKeys = new Map();
     /** @type {Map<string, object>} */
     this.sourceStates = new Map();
 
@@ -151,11 +229,22 @@ export class TrackerStore {
       this.sourceStates.set(source.id, restoreSourceState(previous, source));
     }
 
-    if (previousSnapshot && Array.isArray(previousSnapshot.incidents)) {
-      for (const incident of previousSnapshot.incidents) {
-        if (incident && typeof incident.id === 'string' && incident.id) {
-          this.incidents.set(incident.id, incident);
+    if (previousSnapshot) {
+      validateSnapshot(previousSnapshot);
+      for (const raw of previousSnapshot.incidents) {
+        const incident = restoreIncident(raw, this.now());
+        const key = reportIdentity(incident);
+        const existingId = key ? this.incidentKeys.get(key) : null;
+        if (existingId) {
+          // The canonical duplicate has the same source and verification.
+          // Preserve the first retained record/ID and earliest observed time.
+          const existing = this.incidents.get(existingId);
+          const times = [existing.firstSeenAt, incident.firstSeenAt].filter(value => Number.isFinite(millis(value))).sort();
+          existing.firstSeenAt = times[0] || null;
+          continue;
         }
+        this.incidents.set(incident.id, incident);
+        if (key) this.incidentKeys.set(key, incident.id);
       }
       this.pruneStore();
     }
@@ -164,11 +253,15 @@ export class TrackerStore {
   pruneStore() {
     if (this.incidents.size <= MAX_STORED_INCIDENTS) return;
     const oldest = this.sortedIncidents().slice(MAX_STORED_INCIDENTS);
-    for (const incident of oldest) this.incidents.delete(incident.id);
+    for (const incident of oldest) {
+      this.incidents.delete(incident.id);
+      const key = reportIdentity(incident);
+      if (this.incidentKeys.get(key) === incident.id) this.incidentKeys.delete(key);
+    }
   }
 
   sortedIncidents() {
-    return [...this.incidents.values()].sort((a, b) => new Date(b.reportedAt) - new Date(a.reportedAt));
+    return [...this.incidents.values()].sort((a, b) => reportSortTime(b) - reportSortTime(a));
   }
 
   sourceStatusList() {
@@ -177,23 +270,29 @@ export class TrackerStore {
       name: state.name,
       label: state.label,
       homepage: state.homepage,
+      sourceType: state.sourceType,
       status: state.status,
       lastSuccessAt: state.lastSuccessAt,
+      lastAttemptAt: state.lastAttemptAt,
       lastErrorAt: state.lastErrorAt,
       lastError: state.lastError,
       itemCount: state.itemCount,
       accepted: state.accepted,
-      intervalMs: state.intervalMs
+      intervalMs: state.intervalMs,
+      failureCount: state.failureCount
     }));
   }
 
   statsFor(list = this.sortedIncidents()) {
-    const dayAgo = this.now().getTime() - 24 * 60 * 60 * 1000;
+    const now = this.now().getTime();
+    const dayAgo = now - 24 * 60 * 60 * 1000;
     const sources = this.sourceStatusList();
     return {
       total: list.length,
       located: list.filter((incident) => incident.location).length,
-      last24h: list.filter((incident) => new Date(incident.reportedAt).getTime() >= dayAgo).length,
+      last24h: list.filter((incident) => millis(incident.reportedAt) >= dayAgo && millis(incident.reportedAt) <= now).length,
+      dateUnknown: list.filter(incident => !Number.isFinite(millis(incident.reportedAt))).length,
+      unverifiedClaims: list.filter(incident => incident.verification?.status === 'unverified-claim').length,
       sourcesTotal: sources.length,
       sourcesOnline: sources.filter((source) => source.status === 'online').length,
       sourcesDegraded: sources.filter((source) => source.status === 'degraded').length,
@@ -202,7 +301,7 @@ export class TrackerStore {
   }
 
   /**
-   * Fetches one source, translates new or previously failed reports, and
+   * Fetches one source, translates new, corrected or previously failed reports, and
    * merges the result into the store. Never throws for feed/translation errors;
    * check result.ok instead.
    */
@@ -210,38 +309,73 @@ export class TrackerStore {
     const state = this.sourceStates.get(source.id);
     const now = options.now instanceof Date ? options.now : this.now();
 
+    state.lastAttemptAt = now.toISOString();
     try {
       const xml = await fetchSourceXml(source, this.fetchImpl);
       const { incidents: incoming, stats } = normalizeSourceItems(source, xml, now);
 
-      // Existing translated reports are kept as-is. Only new reports and
-      // earlier failures go through the translator again.
-      const toTranslate = incoming.filter((incident) => {
-        const existing = this.incidents.get(incident.id);
-        if (!existing) return true;
-        const status = existing.translation?.status;
-        return status === 'failed' || status === 'partial';
-      });
+      const candidates = [];
+      const seen = new Set();
+      for (const incident of incoming) {
+        const key = reportIdentity(incident);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        const existingId = this.incidentKeys.get(key);
+        const existing = existingId ? this.incidents.get(existingId) : null;
+        if (existing) {
+          incident.id = existing.id;
+          incident.firstSeenAt = existing.firstSeenAt;
+          // Retain an earlier valid disclosed date if the publisher omits it
+          // temporarily; unknown legacy dates stay unknown until confirmed.
+          if (!incident.reportedAt && existing.reportedAt) {
+            incident.reportedAt = existing.reportedAt;
+            incident.reportDateStatus = 'published';
+          }
+        }
+        const changed = !existing || sourceSignature(existing) !== sourceSignature(incident);
+        const existingFailed = existing?.translation?.status === 'failed' || existing?.translation?.status === 'partial';
+        if (changed || existingFailed) candidates.push({ incident, key, existing, changed });
+      }
+      stats.accepted = seen.size;
 
       let translation = null;
+      const toTranslate = candidates.map(({ incident }) => incident);
       if (toTranslate.length > 0 && this.translator) {
-        const translated = await this.translator.translateIncidents(toTranslate, { source });
-        translation = { requestedIncidents: toTranslate.length, ...translated };
+        const rawReports = toTranslate.map(incident => structuredClone(incident));
+        try {
+          const translated = await this.translator.translateIncidents(toTranslate, { source });
+          translation = { requestedIncidents: toTranslate.length, ...translated };
+        } catch {
+          // Translation service must not prevent trustworthy public ingestion.
+          for (const [index, incident] of toTranslate.entries()) {
+            for (const field of Object.keys(incident)) delete incident[field];
+            Object.assign(incident, rawReports[index]);
+            incident.translation = {
+              status: 'failed', translated: false, note: 'Translation was not available. Original source text is shown.'
+            };
+          }
+        }
       }
 
       const added = [];
       const refreshed = [];
-      for (const incident of incoming) {
-        const existing = this.incidents.get(incident.id);
+      for (const { incident, key, existing, changed } of candidates) {
+        // Claim feed country codes are explicit source labels only. A translated
+        // company description naming its offices does not establish a victim location.
+        if (incident.kind === 'ransomware_claim' && !incident.location?.note?.startsWith('Country reported by the source.')) {
+          incident.location = null;
+          incident.country = null;
+          incident.countryCode = null;
+        }
+        const incomingFailed = incident.translation?.status === 'failed' || incident.translation?.status === 'partial';
         if (!existing) {
           this.incidents.set(incident.id, incident);
+          this.incidentKeys.set(key, incident.id);
           added.push(incident);
           continue;
         }
-
-        const existingFailed = existing.translation?.status === 'failed' || existing.translation?.status === 'partial';
-        const incomingFailed = incident.translation?.status === 'failed' || incident.translation?.status === 'partial';
-        if (existingFailed && !incomingFailed) {
+        if (changed || !incomingFailed) {
+          incident.updatedAt = now.toISOString();
           this.incidents.set(incident.id, incident);
           refreshed.push(incident);
         }
