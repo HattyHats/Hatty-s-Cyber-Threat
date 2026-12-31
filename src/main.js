@@ -4,20 +4,21 @@
  * report snapshot. New reports are picked up on each snapshot refresh.
  */
 
-import { configuredFeedOptions } from './config.js?v=26';
-import { CyberGlobe } from './core/Globe.js?v=26';
-import { IncidentMarkers } from './core/IncidentMarkers.js?v=26';
+import { configuredFeedOptions } from './config.js?v=27';
+import { CyberGlobe } from './core/Globe.js?v=27';
+import { IncidentMarkers } from './core/IncidentMarkers.js?v=27';
 import { SoundFX } from './audio/SoundFX.js';
-import { ReportedIncidentsAdapter } from './telemetry/ReportedFeed.js?v=26';
-import { TelemetryFeed } from './ui/TelemetryFeed.js';
-import { Observatory, publishedTime } from './ui/Observatory.js';
-import { DossierDrawer } from './ui/DossierDrawer.js?v=26';
-import { HUDController } from './ui/HUD.js';
+import { ReportedIncidentsAdapter } from './telemetry/ReportedFeed.js?v=27';
+import { TelemetryFeed } from './ui/TelemetryFeed.js?v=27';
+import { Observatory, publishedTime } from './ui/Observatory.js?v=27';
+import { DossierDrawer } from './ui/DossierDrawer.js?v=27';
+import { HUDController } from './ui/HUD.js?v=27';
 import { renderSensorSummary } from './ui/SensorActivity.js';
 import { renderDefensiveAlerts } from './ui/DefensiveAlerts.js';
 import { escapeHtml, formatShortUTC, locationLabel, translationLabel, typeMeta } from './ui/format.js';
-import { summarizeArrivalBatch, watchCadenceLabel, isNewArchiveArrival, isCanonicalMapLocation } from './ui/LiveWatch.js?v=26';
-import { analyzeImpact } from './ui/IncidentBrief.js';
+import { summarizeArrivalBatch, watchCadenceLabel, isNewArchiveArrival, isCanonicalMapLocation } from './ui/LiveWatch.js?v=27';
+import { analyzeImpact, findRelatedReports } from './ui/IncidentBrief.js?v=27';
+import { renderHattyNewsLink } from './ui/HattyNewsLink.js?v=27';
 
 class ThreatSphereApp {
   constructor() {
@@ -77,6 +78,11 @@ class ThreatSphereApp {
     const drawerEl = document.getElementById('dossier-drawer');
     this.dossierDrawer = new DossierDrawer(drawerEl, {
       getIncidents: () => this.currentIncidents,
+      onRenderAdditionalReports: (container, incident) => {
+        let related = [];
+        try { related = findRelatedReports(incident, this.currentIncidents).map(item => item.incident); } catch {}
+        renderHattyNewsLink(container, incident, related);
+      },
       onSelectReport: (incident) => this.selectIncident(incident, { focus: true }),
       onFocusGlobe: (lat, lon) => {
         this.globe?.focusOn(lat, lon, 220, 1100);

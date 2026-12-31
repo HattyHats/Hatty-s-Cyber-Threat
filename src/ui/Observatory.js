@@ -1,3 +1,4 @@
+import { isOfficialDisclosure } from './Disclosure.js?v=27';
 /** Observatory summaries are counts of retained report records, never estimates
  * of unique incidents or attack volumes. Unknown dates remain unknown. */
 export const FILTER_DEFAULTS = Object.freeze({ window: 'all', verification: 'all', country: 'all' });
@@ -26,6 +27,7 @@ export function matchesObservatory(incident, filters = FILTER_DEFAULTS, now = Da
     const days = Number(filters.window);
     if (!Number.isFinite(days) || time === null || time < now - days * DAY || time > now) return false;
   }
+  if (filters.verification === 'official' && !isOfficialDisclosure(incident)) return false;
   if (filters.verification === 'claims' && !isClaim(incident)) return false;
   if (filters.verification === 'reports' && (isClaim(incident) || incident?.verification?.status !== 'reported')) return false;
   if (filters.country !== 'all' && filters.country !== countryKey(incident)) return false;
@@ -39,10 +41,11 @@ export function summarizeReports(incidents, now = Date.now()) {
     count: 0
   }));
   const dayIndex = new Map(days.map((bucket, i) => [bucket.day, i]));
-  let claims = 0, reported = 0, unknownDates = 0, unknownLocations = 0;
+  let claims = 0, reported = 0, official = 0, unknownDates = 0, unknownLocations = 0;
   for (const incident of incidents) {
     if (isClaim(incident)) claims++;
     else if (incident?.verification?.status === 'reported') reported++;
+    if (isOfficialDisclosure(incident)) official++;
     const code = countryKey(incident);
     if (code === 'unknown') unknownLocations++;
     else {
@@ -60,7 +63,7 @@ export function summarizeReports(incidents, now = Date.now()) {
       if (i !== undefined) days[i].count++;
     }
   }
-  return { total: incidents.length, claims, reported, unknownDates, unknownLocations, regions: [...regions.values()].sort((a,b)=>b.count-a.count || a.label.localeCompare(b.label)), types: [...types.entries()], days };
+  return { total: incidents.length, claims, reported, official, unknownDates, unknownLocations, regions: [...regions.values()].sort((a,b)=>b.count-a.count || a.label.localeCompare(b.label)), types: [...types.entries()], days };
 }
 const fmt = number => number.toLocaleString('en-US');
 function el(tag, className, text) {
@@ -112,12 +115,21 @@ export class Observatory {
     const data = summarizeReports(incidents);
     this.count.textContent = `${fmt(data.total)} / ${fmt(datasetCount)} reports`;
     this.summary.replaceChildren(
-      ...[['Public reports', data.reported],['Unverified claims',data.claims],['Unknown date',data.unknownDates],['Unknown location',data.unknownLocations]].map(([label,num]) => {
+      ...[['Public reports', data.reported],['Unverified claims',data.claims],['No publication time',data.unknownDates],['Unknown location',data.unknownLocations]].map(([label,num]) => {
         const box = el('div','obs-metric');
         box.append(el('strong','',fmt(num)),el('span','',label));
         return box;
       })
     );
+    const officialButton = el('button','obs-official-filter',`Official disclosures · ${fmt(data.official)} in view →`);
+    officialButton.type = 'button';
+    officialButton.title = 'Browse all notices separately by submission date';
+    officialButton.addEventListener('click',()=>{
+      this.filters = { ...FILTER_DEFAULTS, verification:'official' };
+      for (const [name, select] of Object.entries(this.selects)) select.value = this.filters[name];
+      this.onReset({ ...this.filters });
+    });
+    this.summary.append(officialButton);
     const max = Math.max(1,...data.days.map(bucket=>bucket.count));
     const bars = data.days.map(bucket=>{
       const cell = el('div','obs-bar-cell');

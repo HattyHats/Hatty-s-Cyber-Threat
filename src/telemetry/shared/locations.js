@@ -508,6 +508,44 @@ export function locationFromCountryCode(code) {
   };
 }
 
+/** Exact public source and evidence schema for the official disclosure lane.
+ * This is an entity-submitted regulator record, not an independent finding. */
+export const WASHINGTON_AG_SOURCE_ID='washington-ag-disclosures';
+export const WASHINGTON_AG_AUTHORITY='Washington State Attorney General’s Office';
+export const WASHINGTON_AG_DATASET='https://data.wa.gov/resource/sb4j-ca4h.json';
+export const WASHINGTON_AFFECTED_REGION='Washington, United States';
+
+export function validDisclosureDay(value) {
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value)||value<'2015-07-24')return false;
+  const ms=Date.parse(value+'T00:00:00Z');
+  return Number.isFinite(ms)&&new Date(ms).toISOString().slice(0,10)===value;
+}
+
+export function isWashingtonDisclosure(incident) {
+  const d=incident?.disclosure;
+  if(!d||typeof d!=='object'||Array.isArray(d))return false;
+  if(incident.sourceId!==WASHINGTON_AG_SOURCE_ID||incident.source?.id!==WASHINGTON_AG_SOURCE_ID||
+    incident.kind!=='breach'||incident.evidenceKind!=='official-disclosure'||
+    incident.verification?.status!=='reported'||incident.verification?.label!=='REGULATOR NOTICE'||
+    incident.reportedAt!==null||incident.reportDateStatus!=='unknown'||
+    d.type!=='regulator-notice'||d.authority!==WASHINGTON_AG_AUTHORITY||
+    typeof d.recordId!=='string'||!/^\d{1,15}$/.test(d.recordId)||
+    incident.source.url!==WASHINGTON_AG_DATASET+'?id='+d.recordId||
+    typeof d.notifyingEntity!=='string'||!d.notifyingEntity.trim()||d.notifyingEntity.length>200||
+    !validDisclosureDay(d.submittedDate)||d.datePrecision!=='day'||d.cause!=='Cyberattack')return false;
+  const positive=Number.isSafeInteger(d.affectedResidents)&&d.affectedResidents>0&&d.affectedResidents<=1_000_000_000;
+  return positive?d.affectedRegion===WASHINGTON_AFFECTED_REGION:d.affectedResidents===null&&d.affectedRegion===null;
+}
+
+function locationFromWashingtonDisclosure(incident) {
+  if(!isWashingtonDisclosure(incident)||incident.disclosure.affectedRegion!==WASHINGTON_AFFECTED_REGION)return null;
+  const canonical=locationFromCountryCode('US');
+  if(!canonical)return null;
+  return {...canonical,place:'Washington',precision:'region',mapPrecision:'country',
+    provenance:'regulator-affected-residents',
+    note:'The submitted notice lists affected Washington residents. The marker represents the United States, not company headquarters, attack origin or incident site. '+MAP_NOTE};
+}
+
 /**
  * Canonicalize both legacy and recent report locations at every trust boundary.
  * Ignore incoming coordinates. Only recognized victim-country metadata or
@@ -519,6 +557,7 @@ export function normalizeReportLocation(incident) {
   if (!incident || typeof incident !== 'object' || Array.isArray(incident)) return null;
   const sourceId = incident.sourceId || incident.source?.id;
   const kind = incident.kind || '';
+  if(sourceId===WASHINGTON_AG_SOURCE_ID||incident.source?.id===WASHINGTON_AG_SOURCE_ID)return locationFromWashingtonDisclosure(incident);
   if (/sensor|telemetry|dshield/i.test(String(sourceId || '')) || /sensor|telemetry|observation/i.test(String(kind))) return null;
   const supplied = incident.location;
   const structured = COUNTRY_SOURCE_IDS.has(sourceId)

@@ -1,7 +1,7 @@
 /** UI presentation only: arrivals are supplied by the real snapshot adapter.
  * No timer generates events. One bounded pulse per estimated location. */
-import { coordinateKey, publishedTime, isClaim } from './Observatory.js';
-import { countryLandPoint } from '../telemetry/shared/locations.js?v=26';
+import { coordinateKey, publishedTime, isClaim } from './Observatory.js?v=27';
+import { countryLandPoint } from '../telemetry/shared/locations.js?v=27';
 
 export function isCanonicalMapLocation(location) {
   const anchor = countryLandPoint(location?.countryCode);

@@ -9,7 +9,7 @@
  */
 
 import * as THREE from 'three';
-import { GLOBE_RADIUS, latLonToVector3 } from './Coordinates.js?v=26';
+import { GLOBE_RADIUS, latLonToVector3 } from './Coordinates.js?v=27';
 import { INCIDENT_TYPES } from '../config.js';
 import {
   escapeHtml,
@@ -20,8 +20,9 @@ import {
   translationLabel,
   typeMeta
 } from '../ui/format.js';
-import { getTooltipBounds } from '../ui/HUD.js';
-import { isCanonicalMapLocation } from '../ui/LiveWatch.js?v=26';
+import { getTooltipBounds } from '../ui/HUD.js?v=27';
+import { isOfficialDisclosure, officialDateLabel } from '../ui/Disclosure.js?v=27';
+import { isCanonicalMapLocation } from '../ui/LiveWatch.js?v=27';
 
 const MAX_SNAPSHOT_MARKERS = 55;
 const MAX_MARKERS = 90;
@@ -196,7 +197,7 @@ export class IncidentMarkers {
     const title = incident.title || incident.headline || 'Untitled report';
     const location = locationLabel(incident);
     const sourceName = incident.source?.name || 'Public source';
-    const statusLabel = incident.typeLabel || meta.label;
+    const statusLabel = isOfficialDisclosure(incident) ? 'REGULATOR NOTICE' : incident.typeLabel || meta.label;
     const tInfo = translationInfo(incident);
     const translationNote = translationLabel(incident);
     const translationLine = translationNote
@@ -216,7 +217,7 @@ export class IncidentMarkers {
       </div>
       <div class="tooltip-target">${escapeHtml(title)}</div>
       <div class="tooltip-actor">${escapeHtml(location)} · country map anchor</div>
-      <div class="tooltip-vector">Reported ${escapeHtml(formatRelativeTime(incident.reportedAt))} · ${escapeHtml(formatShortUTC(incident.reportedAt))}</div>
+      <div class="tooltip-vector">${isOfficialDisclosure(incident) ? escapeHtml(officialDateLabel(incident)) : `Reported ${escapeHtml(formatRelativeTime(incident.reportedAt))} · ${escapeHtml(formatShortUTC(incident.reportedAt))}`}</div>
       ${translationTooltip}
       ${clusterNote}
     `;

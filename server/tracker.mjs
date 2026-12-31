@@ -7,10 +7,12 @@
 
 import { SOURCES, normalizeSourceItems, canonicalReportUrl, parseReportedAt, omitMarkedAiReport, isIncidentReport } from './feeds.mjs';
 import { translationService } from './translate.mjs';
-import { normalizeReportLocation } from './locations.mjs';
+import { normalizeReportLocation, isWashingtonDisclosure, WASHINGTON_AG_SOURCE_ID } from './locations.mjs';
 import { reportContentFingerprint } from './report-revisions.mjs';
 
-export const MAX_STORED_INCIDENTS = 700;
+export const MAX_REPORTED_INCIDENTS = 700;
+export const MAX_OFFICIAL_DISCLOSURES = 20;
+export const MAX_STORED_INCIDENTS = MAX_REPORTED_INCIDENTS + MAX_OFFICIAL_DISCLOSURES;
 export const MAX_FEED_BYTES = 3_000_000;
 const FULL_RECHECK_MS = 6 * 60 * 60_000;
 const TRANSLATION_RECHECK_MS = 30 * 60_000;
@@ -210,8 +212,8 @@ async function fetchSourceXml(source, fetchImpl, { cache=null, now=()=>Date.now(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), source.timeoutMs);
   const headers={
-    'User-Agent': 'ThreatSphere/2.6 (reported-incident tracker)',
-    Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*'
+    'User-Agent': 'ThreatSphere/2.7 (reported-incident tracker)',
+    Accept: source.format==='json'?'application/json':'application/rss+xml, application/atom+xml, application/xml, text/xml, */*'
   };
   if (cache?.etag) headers['If-None-Match']=cache.etag;
   if (cache?.lastModified) headers['If-Modified-Since']=cache.lastModified;
@@ -251,10 +253,11 @@ async function fetchSourceXml(source, fetchImpl, { cache=null, now=()=>Date.now(
       throw error;
     }
 
-    if (/text\/html/i.test(response.headers.get('content-type') || '')) {
-      const error=new Error('HTML response, not RSS/Atom XML');error.status=status;throw error;
+    const contentType=response.headers.get('content-type')||'';
+    if (/text\/html/i.test(contentType)||(source.format==='json'&&!/^application\/json(?:;|$)/i.test(contentType))) {
+      const error=new Error('Unexpected publisher response content type');error.status=status;throw error;
     }
-    const xml = await readTextWithLimit(response, maxBytes);
+    const xml = await readTextWithLimit(response, Math.min(maxBytes, Number(source.maxBytes)||maxBytes));
     if (controller.signal.aborted) throw new Error('Feed request timed out');
     if (!xml || !xml.trim()) {const error=new Error('Empty feed response');error.status=status;throw error;}
     // A changed or redirected feed endpoint must earn a fresh validated body;
@@ -272,6 +275,9 @@ function millis(value) {
 }
 
 export function reportSortTime(incident) {
+  // A date-only official disclosure uses its submission day for archive
+  // ordering only; reportedAt remains null and never enters time-based stats.
+  if(isWashingtonDisclosure(incident))return Date.parse(incident.disclosure.submittedDate+'T00:00:00Z');
   const published = millis(incident?.reportedAt);
   if (Number.isFinite(published)) return published;
   const observed = millis(incident?.firstSeenAt);
@@ -295,7 +301,7 @@ function sourceSignature(incident) {
     incident.kind, incident.group, incident.sector, incident.dataSize,
     // Translation may add an inferred location; don't retranslate on each poll.
     incident.location && !incident.location.inferred ? incident.location.countryCode : null,
-    incident.reportedAt, incident.verification?.status, incident.source?.via, incident.summaryProvenance
+    incident.reportedAt, incident.verification?.status, incident.source?.via, incident.summaryProvenance,incident.evidenceKind,incident.disclosure
   ]);
 }
 
@@ -362,6 +368,10 @@ export class TrackerStore {
     if (previousSnapshot) {
       validateSnapshot(previousSnapshot);
       for (const raw of previousSnapshot.incidents) {
+        const sourceId=raw.sourceId||raw.source?.id;
+        if(sourceId===WASHINGTON_AG_SOURCE_ID||raw.source?.id===WASHINGTON_AG_SOURCE_ID) {
+          if(!isWashingtonDisclosure(raw)||raw.disclosure.submittedDate>this.now().toISOString().slice(0,10))continue;
+        }
         const incident = restoreIncident(raw, this.now());
         const key = reportIdentity(incident);
         const existingId = key ? this.incidentKeys.get(key) : null;
@@ -381,8 +391,11 @@ export class TrackerStore {
   }
 
   pruneStore() {
-    if (this.incidents.size <= MAX_STORED_INCIDENTS) return;
-    const oldest = this.sortedIncidents().slice(MAX_STORED_INCIDENTS);
+    // Official date-only notices have separate bounded space. The existing
+    // 700 report archive is neither reduced nor dominated by old notices.
+    const reports=[],disclosures=[];
+    for(const incident of this.sortedIncidents())(isWashingtonDisclosure(incident)?disclosures:reports).push(incident);
+    const oldest=[...reports.slice(MAX_REPORTED_INCIDENTS),...disclosures.slice(MAX_OFFICIAL_DISCLOSURES)];
     for (const incident of oldest) {
       this.incidents.delete(incident.id);
       const key = reportIdentity(incident);
@@ -426,6 +439,7 @@ export class TrackerStore {
       last24h: list.filter((incident) => millis(incident.reportedAt) >= dayAgo && millis(incident.reportedAt) <= now).length,
       dateUnknown: list.filter(incident => !Number.isFinite(millis(incident.reportedAt))).length,
       unverifiedClaims: list.filter(incident => incident.verification?.status === 'unverified-claim').length,
+      officialDisclosures:list.filter(isWashingtonDisclosure).length,
       sourcesTotal: sources.length,
       sourcesOnline: sources.filter((source) => source.status === 'online').length,
       sourcesDegraded: sources.filter((source) => source.status === 'degraded').length,
@@ -457,7 +471,8 @@ export class TrackerStore {
       const needsTranslationRetry=[...this.incidents.values()].some(incident=>
         (incident.sourceId||incident.source?.id)===source.id &&
         ['failed','partial'].includes(incident.translation?.status));
-      const fullInterval=needsTranslationRetry?TRANSLATION_RECHECK_MS:FULL_RECHECK_MS;
+      const configuredFullInterval=Math.min(7*24*60*60_000,Number(source.fullRecheckMs)||FULL_RECHECK_MS);
+      const fullInterval=needsTranslationRetry?TRANSLATION_RECHECK_MS:Math.max(FULL_RECHECK_MS,configuredFullInterval);
       const allowConditional=Number.isFinite(lastPayloadMs)&&nowMs-lastPayloadMs<fullInterval;
       const response=await fetchSourceXml(source,this.fetchImpl,{cache:allowConditional?state.httpCache:null,now:observedNow});
       state.lastHttpStatus=response.status;
@@ -499,7 +514,7 @@ export class TrackerStore {
 
       let translation = null;
       const toTranslate = candidates.map(({ incident }) => incident);
-      if (toTranslate.length > 0 && this.translator) {
+      if (toTranslate.length > 0 && this.translator && source.translate!==false) {
         const rawReports = toTranslate.map(incident => structuredClone(incident));
         try {
           const translated = await this.translator.translateIncidents(toTranslate, { source });

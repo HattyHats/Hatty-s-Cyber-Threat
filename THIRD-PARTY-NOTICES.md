@@ -19,3 +19,6 @@ The new publisher feeds are used for source-linked headline metadata and publica
 
 ## Geographic marker references
 Country land anchors are derived from the public-domain Natural Earth v5.1.2 1:10m Admin 0 map units and lakes datasets. [Dataset release](https://github.com/nvkelso/natural-earth-vector/tree/v5.1.2/geojson) · [terms of use](https://www.naturalearthdata.com/about/terms-of-use/). These cartographic reference points are not precise incident locations or political claims.
+
+## Official regulator filings
+Washington State Attorney General’s Office, [Data Breach Notifications Affecting Washington Residents](https://data.wa.gov/d/sb4j-ca4h), through the Washington State open data portal. The tracker retains only factual notice metadata, links to individual public source records, and labels the submission day and affected-resident figure as filed. [Data.WA public data information](https://data.wa.gov/stories/s/About-Us/deyb-4xxs/) · [Socrata public API guidance](https://dev.socrata.com/docs/app-tokens).

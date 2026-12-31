@@ -2,7 +2,7 @@
  * Optional browser-direct public report overlay. Its retrieval timestamp is
  * distinct from the scheduled GitHub Pages archive generation time.
  */
-import { matchLocation } from './shared/locations.js?v=26';
+import { matchLocation } from './shared/locations.js?v=27';
 
 export const DIRECT_SOURCE = Object.freeze({
   id: 'the-record',

@@ -10,9 +10,10 @@ const escape=x=>String(x).replaceAll('&','&amp;').replaceAll('<','&lt;').replace
 function rss(items) {return '<rss version="2.0"><channel>'+items.map(([title,url,description='',date='Thu, 31 Dec 2026 19:35:00 GMT'])=>'<item><title>'+escape(title)+'</title><link>'+escape(url)+'</link><pubDate>'+escape(date)+'</pubDate><description>'+escape(description)+'</description></item>').join('')+'</channel></rss>';}
 test('Eight bounded publisher feeds extend existing ten without weakening their schedule or identity',()=>{
  const ids=SOURCES.map(s=>s.id);
- assert.equal(ids.length,18);assert.equal(new Set(ids).size,18);
+ assert.equal(ids.length,19);assert.equal(new Set(ids).size,19);
+ assert.equal(ids[18],'washington-ag-disclosures');
  assert.deepEqual(ids.slice(0,10),['ransomware-live-claims','ransomware-live-attacks','bleepingcomputer','the-record','databreaches','cyberscoop','darkreading','securityweek','cybersecurity-dive','the-register']);
- for(const s of SOURCES.slice(10)) {
+ for(const s of SOURCES.slice(10,18)) {
   assert.match(s.url,/^https:\/\//);assert.equal(s.coveragePolicy,'incident-headline');
   assert(s.intervalMs >= 180000 && s.intervalMs<=600000);assert(s.maxItems<=20);assert.equal(s.articleHosts.length,1);
  }

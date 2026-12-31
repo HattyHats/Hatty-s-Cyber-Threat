@@ -2,10 +2,11 @@
  * Archive, publisher and collector freshness remain separate. No service pings are
  * required when this page is hidden, stopped, or the collector is not configured. */
 import { reportTimestamp } from '../ui/format.js';
-import { mergeDirectArchive } from './DirectReportedFeed.js?v=26';
+import { sourceCheckMaxAgeMs } from './shared/source-freshness.js?v=27';
+import { mergeDirectArchive } from './DirectReportedFeed.js?v=27';
 
 const MAX_SNAPSHOT_BYTES = 8_000_000;
-const MAX_SESSION_COLLECTOR_RECORDS = 700;
+const MAX_SESSION_COLLECTOR_RECORDS = 720;
 const MAX_STORED_COLLECTOR_KEYS = 2500;
 const SOURCE_MAX_AGE_MS = 15 * 60_000;
 const CLOCK_SKEW_MS = 60_000;
@@ -115,7 +116,7 @@ export function collectorSourceCurrent(source, generatedMs, now = Date.now()) {
   return source?.transport === 'collector' && source.status === 'online' &&
     generatedMs !== null && generatedMs <= now + CLOCK_SKEW_MS && now - generatedMs < SOURCE_MAX_AGE_MS &&
     success !== null && success <= now + CLOCK_SKEW_MS && success <= generatedMs + CLOCK_SKEW_MS &&
-    now - success < SOURCE_MAX_AGE_MS && (failure === null || failure <= success);
+    now - success < sourceCheckMaxAgeMs(source) && (failure === null || failure <= success);
 }
 
 export function collectorSnapshotReady(payload, now = Date.now()) {

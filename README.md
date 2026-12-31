@@ -1,6 +1,6 @@
 # ThreatSphere 3D — Reported Cyber Incident Tracker
 
-ThreatSphere 3D is an interactive, browser-based globe for exploring **publicly reported cyber incidents**. Select a location or a report to read what its source published, compare related coverage, and inspect source links and timestamps. No simulated attacks are generated. Version 2.6 builds on the 18 public reporting feeds, bandwidth-efficient collector refresh and installable web app with optional Live Watch, grouped new-report notifications, and representative land anchors. The direct publisher checks and independent Activity and Alerts views remain available.
+ThreatSphere 3D is an interactive, browser-based globe for exploring **publicly reported cyber incidents**. Select a location or a report to read what its source published, compare related coverage, and inspect source links and timestamps. No simulated attacks are generated. Version 2.7 retains the 18 public-reporting feeds and adds one official regulator disclosure source, an investigation timeline and optional exact-source Hatty’s News navigation. Live Watch, bandwidth-efficient refresh, installable app and representative country land anchors remain. The direct publisher checks and independent Activity and Alerts views remain available.
 
 **[Open ThreatSphere 3D](https://hattyhats.github.io/Hatty-s-Cyber-Threat/)**
 
@@ -8,10 +8,11 @@ ThreatSphere 3D is an interactive, browser-based globe for exploring **publicly 
 
 - **Public report** means a publisher or public monitor reported the incident. It is not independent verification by ThreatSphere.
 - **Unverified ransomware claim** means a public ransomware-claim monitor mirrored an alleged victim listing. Such a claim does not establish that an attack happened or that information was stolen.
+- **Official regulator notice** is an entity-submitted record published by the Washington State Attorney General’s Office. A calendar submission day is not an incident date or publication timestamp. The affected-resident count is as filed, not independently verified.
 - **Reported at** is the date and time supplied by the source, when usable. Missing or invalid publication times stay unknown; **first seen** is when the tracker first collected the record. Neither is necessarily the incident's start time.
 - Globe markers represent approximate affected locations found in source country metadata or inferred conservatively from report wording. Map markers use representative land points in supported affected countries, not a city, infrastructure location, precise address or attacker origin. Place names are source context only. Reports without usable location evidence remain in the feed.
 - Each record is a report, not a unique incident or a complete census of attacks. Different publishers may cover the same event, and related reports do not automatically prove each other's claims. The dashboard summarizes the retained archive, not worldwide attack volume.
-- The published archive retains the 700 most recent report records. Supported browser-direct report entries are additionally available during the visitor’s session; they are not written back to the published archive. Search and filters operate on the available records. Report time filters and trends exclude unknown publication dates.
+- The published archive retains up to 700 public-report records plus up to 20 official regulator notices (720 combined). Supported browser-direct report entries are additionally available during the visitor’s session; they are not written back to the published archive. Search and filters operate on the available records. Report time filters and trends exclude unknown publication dates.
 - Machine translation, when available, is labeled; original wording remains available. Translation and location inference may be incomplete or wrong. Read the linked source for context.
 - The parser uses conservative headline filtering; coverage is necessarily incomplete and a public report may be incorrect or later amended. Connected, stale, degraded and unavailable source states are shown separately.
 
@@ -39,8 +40,11 @@ ThreatSphere collects these public feeds directly from their publishers:
 | [Computer Weekly IT Security](https://www.computerweekly.com/news/IT-security) | Enterprise and UK security reporting |
 | [Ars Technica Security](https://arstechnica.com/security/) | Technology incident reporting |
 | [KrebsOnSecurity](https://krebsonsecurity.com/) | Independent security investigations |
+| [Washington State Attorney General breach notices](https://data.wa.gov/d/sb4j-ca4h) | Official regulator filings (Cyberattack category only; every six hours) |
 
 The eight new publishers use conservative incident-headline selection and only link to verified publisher article hosts. They retain source headline metadata and dates rather than republishing article descriptions. Publisher text marked AI-generated remains omitted. Japanese reporting is screened for incident language and can use the existing labeled translation workflow; undocumented countries stay unknown. Existing sources are checked at their original 1–3-minute intervals while the collector runs. New feeds use 3–10-minute intervals to respect publication frequency and avoid excessive traffic. A successful feed retrieval can contain zero qualifying new reports.
+
+The Washington AG dataset provides notifying entity, submission day, reported Washington residents affected (when available), and a stable public record ID. Only rows explicitly categorized as Cyberattack are collected. The server checks the bounded 20-row query about every six hours; notices are not counted as newly published attacks, and their source-health freshness window reflects that cadence.
 
 Source status shows the most recent poll attempt and successful response. Public feeds may change, be delayed, or become unavailable. The tracker preserves previously collected records when a feed fails and shows the resulting source state.
 
@@ -51,6 +55,12 @@ The **Reports** tab preserves the existing report filters and charts. **Activity
 The **Alerts** tab presents official defensive intelligence from the [CISA Known Exploited Vulnerabilities Catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog). Its aggregate catalog count and publication dates are distinct from incident counts. It links to official guidance and recommends routine protective actions for systems users administer. It attempts catalog refresh about every six hours.
 
 Supplemental source outages retain the last valid dated summaries. Missing values remain unavailable, never fabricated. These additional panels do not change report markers, reported incident counts, or source-health totals.
+
+## Investigation timeline and Hatty’s News
+
+The dossier displays possible related reports in publication-time order, with same-source URL repeats, source-described updates and unverified claims clearly labeled. Calendar-only regulator filings are listed separately. Shared geography or attacker name alone cannot establish a match, and related coverage is not independent corroboration.
+
+For public publisher reports, **Check Hatty’s News coverage** opens Hatty’s News using the exact original article URL and headline. Existing News deep-link logic opens the exact article if it is present, otherwise it shows a clearly labeled shared headline and original-source fallback. No additional background News requests or Netlify functions are introduced. The original evidence link always remains available.
 
 ## Install ThreatSphere as an app
 

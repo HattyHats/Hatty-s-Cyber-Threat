@@ -26,8 +26,10 @@
   <link rel="stylesheet" href="./css/intelligence.css">
   <link rel="stylesheet" href="./css/sensor-activity.css">
   <link rel="stylesheet" href="./css/defensive-alerts.css">
-  <link rel="stylesheet" href="./css/install-app.css?v=26">
-  <link rel="stylesheet" href="./css/live-watch.css?v=26">
+  <link rel="stylesheet" href="./css/install-app.css?v=27">
+  <link rel="stylesheet" href="./css/live-watch.css?v=27">
+  <link rel="stylesheet" href="./css/disclosure-news.css?v=27">
+  <link rel="stylesheet" href="./css/investigation-timeline.css?v=27">
 
   <!-- Import Map for Three.js -->
   <script type="importmap">
@@ -236,21 +238,21 @@
         <section id="intel-reports" role="tabpanel" aria-labelledby="intel-tab-reports" tabindex="0">
         <p class="intel-note" id="intel-collector-status" hidden></p>
         <p class="intel-note" id="intel-direct-status">Direct report feed: checking…</p>
-        <p class="obs-explainer">Browse retained public reports and unverified claims. Counts are report records, not unique hacks. Markers are representative land points in reported affected countries, never exact victim sites or attack origins. Reports without supported locations stay in the feed.</p>
+        <p class="obs-explainer">Browse public reports, official notices and unverified claims. Counts are report records, not unique hacks. Official notices may state a submission date only; they do not establish the hack date or publication time. Markers are representative land points in reported affected countries, never exact victim sites or attack origins. Reports without supported locations stay in the feed.</p>
         <div class="obs-filters">
-          <label>Reported time<select id="obs-window">
+          <label>Publication time<select id="obs-window">
             <option value="all">All retained dates</option><option value="1">Last 24 hours</option>
-            <option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="unknown">Date unknown</option>
+            <option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="unknown">Publication time unknown</option>
           </select></label>
           <label>Evidence<select id="obs-verification">
-            <option value="all">All records</option><option value="reports">Public reports</option><option value="claims">Unverified claims</option>
+            <option value="all">All records</option><option value="reports">All public reports</option><option value="official">Official disclosures</option><option value="claims">Unverified claims</option>
           </select></label>
           <label>Reported country<select id="obs-country"><option value="all">All countries</option></select></label>
         </div>
         <button class="obs-clear" type="button">Clear all filters</button>
         <p class="obs-scope">ACTIVE VIEW · filters also apply to feed and globe</p>
         <div class="obs-summary"></div>
-        <h2>Reports per UTC day · past 7 days</h2>
+        <h2>Published reports per UTC day · past 7 days</h2>
         <div class="obs-chart" role="img" aria-label="No reports loaded"></div>
         <h2>Top reported countries</h2>
         <div class="obs-regions"></div>
@@ -325,9 +327,9 @@
     <p id="install-help"></p>
     <form method="dialog"><button type="submit" class="btn-hud">GOT IT</button></form>
   </dialog>
-  <script src="./src/install-app.js?v=26"></script>
+  <script src="./src/install-app.js?v=27"></script>
 
   <!-- MAIN ENTRY MODULE -->
-  <script type="module" src="./src/main.js?v=26"></script>
+  <script type="module" src="./src/main.js?v=27"></script>
 </body>
 </html>

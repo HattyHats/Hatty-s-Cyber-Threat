@@ -13,8 +13,9 @@ import {
   translationLabel,
   typeMeta
 } from './format.js';
-import { analyzeImpact, attributionFor, findRelatedReports, isUnverifiedClaim } from './IncidentBrief.js';
-import { isCanonicalMapLocation } from './LiveWatch.js?v=26';
+import { analyzeImpact, attributionFor, isUnverifiedClaim, officialDisclosureInfo } from './IncidentBrief.js?v=27';
+import { buildInvestigationTimeline, renderInvestigationTimeline } from './InvestigationTimeline.js?v=27';
+import { isCanonicalMapLocation } from './LiveWatch.js?v=27';
 
 export class DossierDrawer {
   /**
@@ -27,6 +28,7 @@ export class DossierDrawer {
     this.onSoundClick = callbacks.onSoundClick || (() => {});
     this.getIncidents = typeof callbacks.getIncidents === 'function' ? callbacks.getIncidents : () => [];
     this.onSelectReport = typeof callbacks.onSelectReport === 'function' ? callbacks.onSelectReport : report => this.open(report);
+    this.onRenderAdditionalReports = typeof callbacks.onRenderAdditionalReports === 'function' ? callbacks.onRenderAdditionalReports : null;
     this.previousFocus = null;
 
     this.currentAttack = null;
@@ -106,6 +108,7 @@ export class DossierDrawer {
       note: 'This is a public report. ThreatSphere has not independently verified it.'
     };
     const isClaim = isUnverifiedClaim(incident);
+    const official = officialDisclosureInfo(incident);
     const source = incident.source || { name: 'Public source', url: null, homepage: null, via: '' };
     const sourceUrl = safeUrl(source.url);
     const sourceHome = safeUrl(source.homepage);
@@ -122,7 +125,7 @@ export class DossierDrawer {
 
     const tags = [];
     if (incident.victim && incident.victim !== title) tags.push(`Victim: ${incident.victim}`);
-    if (incident.group) tags.push(`${isClaim ? 'Claimed by' : 'Group named by source'}: ${incident.group}`);
+    if (incident.group && !official) tags.push(`${isClaim ? 'Claimed by' : 'Group named by source'}: ${incident.group}`);
     if (incident.sector) tags.push(`Sector: ${incident.sector}`);
     if (incident.dataSize) tags.push(`${isClaim ? 'Claimed' : 'Reported'} data size: ${incident.dataSize}`);
 
@@ -185,8 +188,18 @@ export class DossierDrawer {
 
     const impact = analyzeImpact(incident);
     const attribution = attributionFor(incident);
-    let related = [];
-    try { related = findRelatedReports(incident, this.getIncidents()); } catch { /* Dossier remains available if a snapshot has not loaded. */ }
+    let timeline = buildInvestigationTimeline(incident, []);
+    try { timeline = buildInvestigationTimeline(incident, this.getIncidents()); } catch { /* Dossier remains available if a snapshot has not loaded. */ }
+    const related = timeline.related;
+    const officialBlock = official ? `
+      <div class="brief-card official-disclosure-card">
+        <span class="brief-kicker">REGULATOR FILING · OFFICIAL SOURCE</span>
+        <strong class="brief-value">${escapeHtml(official.authority)}</strong>
+        ${official.notifyingEntity ? `<p class="brief-note">Notifying entity: ${escapeHtml(official.notifyingEntity)}. This is the filer, not necessarily the directly affected organization.</p>` : ''}
+        <p class="brief-note">Submitted: ${official.submittedDate ? `${escapeHtml(official.submittedDate)} (calendar day only)` : 'Date not supplied'}. Publication time is not provided.</p>
+        <p class="brief-note">Affected Washington residents: ${official.affectedResidents === null ? 'Not stated in filing' : official.affectedResidents.toLocaleString('en-US')}. This is the figure reported in the filing, not independently verified.</p>
+        <p class="brief-note">An official filing establishes source provenance, not independent confirmation by ThreatSphere, precise victim location, or perpetrator identity.</p>
+      </div>` : '';
     const evidenceBlock = impact.evidence.length ? `
       <details class="brief-evidence">
         <summary>View report excerpts (${impact.evidence.length})</summary>
@@ -195,21 +208,11 @@ export class DossierDrawer {
         `).join('')}</ul>
       </details>
     ` : '';
-    const relatedBlock = related.length ? `
-      <ul class="brief-related-list">${related.map(({ incident: item, relation }, index) => {
-        const url = safeUrl(item.source?.url);
-        return `<li>
-          <span class="brief-relation">${relation === 'same-url' ? 'SAME SOURCE URL' : 'POTENTIALLY RELATED'} · ${isUnverifiedClaim(item) ? 'UNVERIFIED CLAIM' : 'PUBLIC REPORT'}</span>
-          <button type="button" class="brief-open-report" data-related-index="${index}">${escapeHtml(item.title || item.headline || 'Untitled report')} <span aria-hidden="true">›</span></button>
-          <div class="brief-related-meta">${escapeHtml(item.source?.name || 'Public source')} · ${escapeHtml(item.reportedAt ? formatUTCDateTime(item.reportedAt) : 'Unknown time')}${url ? ` · <a href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">Source ↗</a>` : ''}</div>
-        </li>`;
-      }).join('')}</ul>
-    ` : '<p class="brief-note">No matching reports found in the currently retained snapshot.</p>';
     this.contentContainer.innerHTML = `
       <div class="dossier-banner">
         <div class="banner-top">
-          <span class="classification-tag ${isClaim ? 'claim' : 'reported'}">${escapeHtml(verification.label)}</span>
-          <span class="timestamp-tag">REPORTED ${escapeHtml(incident.reportedAt ? formatUTCDateTime(incident.reportedAt) : 'Unknown time')}</span>
+          <span class="classification-tag ${isClaim ? 'claim' : official ? 'official' : 'reported'}">${escapeHtml(verification.label)}</span>
+          <span class="timestamp-tag">${official ? (official.submittedDate ? `SUBMITTED ${escapeHtml(official.submittedDate)} · DAY ONLY` : 'SUBMISSION DATE UNKNOWN') : `PUBLISHED ${escapeHtml(incident.reportedAt ? formatUTCDateTime(incident.reportedAt) : 'Unknown time')}`}</span>
         </div>
         <div class="banner-main">
           <h2 class="threat-id">${escapeHtml(title)}</h2>
@@ -222,6 +225,10 @@ export class DossierDrawer {
         ${translationBlock}
         ${incident.legacyFilterReview ? '<p class="brief-note">Archived coverage: this earlier entry no longer meets the current incident filter. Retained for context, not proof of a new incident.</p>' : ''}
         ${headlineBlock}
+        <div class="dossier-jump-links">
+          <button type="button" data-dossier-jump="timeline">Investigation timeline (${related.length + 1}) ↓</button>
+          <button type="button" data-dossier-jump="news" hidden>Hatty’s News coverage ↓</button>
+        </div>
       </div>
 
       <div class="dossier-section">
@@ -233,6 +240,7 @@ export class DossierDrawer {
           <p class="dossier-summary">${escapeHtml(summary)}</p>
           ${tagsBlock}
         </div>
+        ${officialBlock}
       </div>
 
       <section class="dossier-section" aria-labelledby="incident-brief-heading">
@@ -279,8 +287,8 @@ export class DossierDrawer {
               <span class="val">${escapeHtml(iocSourceType)}</span>
             </div>
             <div class="meta-item">
-              <span class="label">REPORTED AT</span>
-              <span class="val">${escapeHtml(incident.reportedAt ? formatUTCDateTime(incident.reportedAt) : 'Unknown time')}</span>
+              <span class="label">PUBLICATION TIME</span>
+              <span class="val">${escapeHtml(official ? 'Not provided by this feed' : incident.reportedAt ? formatUTCDateTime(incident.reportedAt) : 'Unknown time')}</span>
             </div>
             <div class="meta-item">
               <span class="label">${incident.firstSeenProvenance === 'browser-direct' ? 'FIRST SEEN IN THIS BROWSER' : incident.source?.retrieval === 'remote-collector' ? 'FIRST SEEN BY COLLECTOR' : 'FIRST SEEN BY TRACKER'}</span>
@@ -303,16 +311,7 @@ export class DossierDrawer {
         </div>
       </div>
 
-      <section class="dossier-section" aria-labelledby="related-brief-heading">
-        <div class="section-title">
-          <span class="section-icon" aria-hidden="true">≋</span>
-          <h3 id="related-brief-heading">RELATED REPORTS</h3>
-        </div>
-        <div class="brief-card">
-          <p class="brief-note">Links based on the same article URL or a closely timed report with a matching organization name and incident category. These are not independent corroboration or proof of a shared incident. Claims remain unverified.</p>
-          ${relatedBlock}
-        </div>
-      </section>
+      ${renderInvestigationTimeline(timeline)}
 
       <div class="dossier-section">
         <div class="section-title">
@@ -330,6 +329,7 @@ export class DossierDrawer {
         </div>
       </div>
 
+      <div data-dossier-additional-reports></div>
       <div class="dossier-actions">
         <button class="btn btn-focus" id="btn-focus-globe" ${hasLocation ? '' : 'disabled'}>
           <span class="btn-icon">🎯</span> FOCUS GLOBE
@@ -346,6 +346,21 @@ export class DossierDrawer {
       </div>
     `;
 
+    if (this.onRenderAdditionalReports) {
+      const mount = this.drawer.querySelector('[data-dossier-additional-reports]');
+      try { if (mount) this.onRenderAdditionalReports(mount, incident); } catch { /* optional coverage panel must not break dossier */ }
+    }
+    const newsJump = this.drawer.querySelector('[data-dossier-jump="news"]');
+    if (newsJump) newsJump.hidden = !this.drawer.querySelector('.hatty-news-link');
+    for (const jump of this.drawer.querySelectorAll('button[data-dossier-jump]')) {
+      jump.addEventListener('click', () => {
+        const target = this.drawer.querySelector(jump.dataset.dossierJump === 'timeline' ? '.investigation-timeline' : '.hatty-news-link');
+        if (!target) return;
+        target.setAttribute('tabindex','-1');
+        target.scrollIntoView({block:'start',behavior:'auto'});
+        target.focus({preventScroll:true});
+      });
+    }
     this._bindActionButtons(incident, hasLocation, locationText, tInfo, languageValue, impact, attribution);
     for (const button of this.drawer.querySelectorAll('button[data-related-index]')) {
       button.addEventListener('click', () => {
@@ -381,7 +396,8 @@ export class DossierDrawer {
           `Attribution: ${attribution.label} (${attribution.confidence})`,
           `Impact: ${impact.severity} — ${impact.label}`,
           `Location: ${locationText}${incident.location?.precision ? ` (${incident.location.precision} precision)` : ''}`,
-          `Reported: ${incident.reportedAt ? formatUTCDateTime(incident.reportedAt) : 'Unknown time'}`,
+          `Reported: ${officialDisclosureInfo(incident) ? 'Publication time unknown (regulator filing)' : incident.reportedAt ? formatUTCDateTime(incident.reportedAt) : 'Unknown time'}`,
+          officialDisclosureInfo(incident) ? `Filing submitted: ${officialDisclosureInfo(incident).submittedDate || 'Unknown date'} (calendar day only)` : null,
           `${incident.firstSeenProvenance === 'browser-direct' ? 'First seen in this browser' : 'First seen by tracker'}: ${incident.firstSeenAt ? formatUTCDateTime(incident.firstSeenAt) : 'Unknown time'}`,
           `Source: ${incident.source?.name || 'Public source'}${sourceUrl ? ` — ${sourceUrl}` : ''}`,
           `Verification: ${incident.verification?.label || 'PUBLIC REPORT'} — ${incident.verification?.note || 'Not independently verified.'}`,

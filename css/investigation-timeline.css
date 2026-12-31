@@ -1,0 +1,26 @@
+/* Coverage history: small, legible timeline within the existing dossier. */
+.investigation-timeline .brief-card {min-width:0;overflow-wrap:anywhere}
+.timeline-intro {font-size:12px;color:#dcecf8;margin:0 0 5px;line-height:1.5}
+.timeline-intro strong {color:#ecf8ff}
+.timeline-list {list-style:none;padding:0 0 0 11px;margin:13px 0 0;border-left:1px solid rgba(124,177,208,.38)}
+.timeline-event {position:relative;padding:10px 0 10px 8px;border-bottom:1px solid rgba(124,177,208,.18);min-width:0}
+.timeline-event:first-child {padding-top:2px}
+.timeline-event:last-child {border-bottom:0;padding-bottom:1px}
+.timeline-event::before {content:"";position:absolute;top:15px;left:-15px;width:7px;height:7px;transform:rotate(45deg);border:1px solid #8bb1c8;background:#123446}
+.timeline-event:first-child::before {top:7px}
+.timeline-event.is-selected::before {border-color:#70f0ff;background:#58d5ea}
+.timeline-date {font-size:10px;color:#a9c5d6;line-height:1.5;margin-bottom:4px}
+.timeline-labels {display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center}
+.timeline-labels span {font-size:9px;letter-spacing:.025em;line-height:1.35;color:#9dc8df;border:1px solid rgba(122,170,211,.3);padding:3px 5px}
+.timeline-labels .timeline-claim {color:#f6b7bf;border-color:rgba(246,183,191,.4)}
+.timeline-labels .timeline-provenance {color:#c4d9e6}
+.timeline-title,.timeline-open {display:block;width:100%;text-align:left;font-size:12px;line-height:1.5;margin:6px 0 1px;color:#edf7ff}
+.timeline-open {padding:5px 0}
+.timeline-source,.timeline-evidence,.timeline-source-headline {margin:3px 0;color:#aabfd0;font-size:11px;line-height:1.5}
+.timeline-source a {color:#95e9f7}
+.timeline-source-headline {color:#c1d1db;font-style:italic}
+.timeline-unknown-heading {font-size:10px;letter-spacing:.06em;color:#bdd0df;margin:12px 0 0}
+@media(max-width:600px){.timeline-open {min-height:44px;line-height:1.45}.timeline-source a{display:inline-block;padding:4px 0}.timeline-evidence,.timeline-source{font-size:12px}}
+.official-disclosure-card {margin-top:8px;border-color:rgba(109,209,236,.35)}
+.classification-tag.official {color:#a7eafb}
+[data-dossier-additional-reports]:empty {display:none}

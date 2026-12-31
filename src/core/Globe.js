@@ -6,7 +6,7 @@
 
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { GLOBE_RADIUS, latLonToVector3 } from './Coordinates.js?v=26';
+import { GLOBE_RADIUS, latLonToVector3 } from './Coordinates.js?v=27';
 import { CITIES } from '../config.js';
 import { getTooltipBounds } from '../ui/HUD.js';
 

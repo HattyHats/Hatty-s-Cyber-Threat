@@ -6,7 +6,16 @@
  */
 
 import { createHash } from 'node:crypto';
-import { locationFromCountryCode, matchLocation } from './locations.mjs';
+import { locationFromCountryCode, matchLocation, normalizeReportLocation, validDisclosureDay,
+  WASHINGTON_AG_SOURCE_ID, WASHINGTON_AG_AUTHORITY, WASHINGTON_AG_DATASET, WASHINGTON_AFFECTED_REGION } from './locations.mjs';
+
+const WA_QUERY = new URLSearchParams({
+  '$select':'id,name,datesubmitted,databreachcause,washingtoniansaffected',
+  '$where':"databreachcause = 'Cyberattack'",
+  '$order':'datesubmitted DESC,id DESC',
+  '$limit':'20'
+});
+export const WASHINGTON_AG_FEED_URL=WASHINGTON_AG_DATASET+'?'+WA_QUERY.toString();
 
 export const SOURCES = [
   {
@@ -248,6 +257,24 @@ export const SOURCES = [
     intervalMs: 600_000,
     timeoutMs: 20_000,
     maxItems: 10
+  },
+  {
+    id: WASHINGTON_AG_SOURCE_ID,
+    name: WASHINGTON_AG_AUTHORITY,
+    label: 'Washington AG · Cyberattack notices',
+    url: WASHINGTON_AG_FEED_URL,
+    homepage: 'https://data.wa.gov/d/sb4j-ca4h',
+    parser: 'washington-ag-disclosures',
+    sourceType: 'official-disclosure',
+    format: 'json',
+    translate:false,
+    // Official dataset posts daily. Four small anonymous API requests/day
+    // per running collector at most, with conditional validators/backoff.
+    intervalMs: 6 * 60 * 60_000,
+    fullRecheckMs:48 * 60 * 60_000,
+    timeoutMs: 20_000,
+    maxItems: 20,
+    maxBytes: 100_000
   }
 ];
 
@@ -779,10 +806,77 @@ function normalizeNews(source, item, now) {
   });
 }
 
+function submittedDay(value,now) {
+  // Socrata's datesubmitted is a FLOATING date at midnight, not the time of
+  // publication or attack. Read the calendar day only, never synthesize UTC.
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}(?:T00:00:00(?:\.000)?)?$/.test(value))return null;
+  const day=value.slice(0,10);
+  return validDisclosureDay(day)&&day<=now.toISOString().slice(0,10)?day:null;
+}
+
+function reportedResidentCount(value) {
+  if((typeof value!=='number'&&typeof value!=='string')||!/^\d+$/.test(String(value).trim()))return null;
+  const n=Number(value);
+  return Number.isSafeInteger(n)&&n>0&&n<=1_000_000_000?n:null;
+}
+
+/** Read the official bounded SODA JSON result only; never fetch individual
+ * notices/PDFs or personal details. Only cause explicitly labelled Cyberattack
+ * is in scope (Unauthorized Access may include physical paper records). */
+export function normalizeWashingtonDisclosureRows(source,payload,now=new Date()) {
+  if(source?.id!==WASHINGTON_AG_SOURCE_ID)throw new Error('Unexpected official disclosure source');
+  let rows;
+  try{rows=typeof payload==='string'?JSON.parse(payload):payload;}catch{throw new Error('Invalid official disclosure JSON');}
+  if(!Array.isArray(rows)||rows.length>20)throw new Error('Invalid official disclosure result shape');
+  const seen=new Set(),incidents=[];
+  for(const row of rows){
+    if(!row||typeof row!=='object'||Array.isArray(row))throw new Error('Invalid official disclosure record');
+    const id=typeof row.id==='string'||typeof row.id==='number'?String(row.id):'';
+    const name=typeof row.name==='string'?cleanText(row.name,200):'';
+    const day=submittedDay(row.datesubmitted,now);
+    if(!/^\d{1,15}$/.test(id)||!name||!day||row.databreachcause!=='Cyberattack'||seen.has(id)){
+      throw new Error('Unexpected official disclosure record or duplicate ID');
+    }
+    seen.add(id);
+    const residents=reportedResidentCount(row.washingtoniansaffected);
+    const disclosure={
+      type:'regulator-notice',authority:WASHINGTON_AG_AUTHORITY,recordId:id,notifyingEntity:name,
+      submittedDate:day,datePrecision:'day',affectedResidents:residents,
+      affectedRegion:residents!==null?WASHINGTON_AFFECTED_REGION:null,cause:'Cyberattack'
+    };
+    const incident={
+      ...buildIncident({
+        id:hashId('wa-disclosure',id),
+        kind:'breach',
+        title:`${name} — cyberattack-related breach notice`,
+        headline:`${name} submitted a cyberattack-related data breach notice`,
+        summary:`The Washington AG public dataset records a breach notice submitted by ${name} on ${day}. ${residents!==null?`The notice lists ${residents.toLocaleString('en-US')} Washington residents affected.`:'No positive affected-resident count is supplied in this record.'} The cause is categorized as Cyberattack. The filing date is not the incident or publication time.`,
+        summaryProvenance:'regulator-record-metadata',
+        reportedAt:null,firstSeenAt:now.toISOString(),location:null,
+        source:{id:WASHINGTON_AG_SOURCE_ID,name:WASHINGTON_AG_AUTHORITY,
+          homepage:'https://data.wa.gov/d/sb4j-ca4h',url:WASHINGTON_AG_DATASET+'?id='+id,
+          via:'Washington State Attorney General’s Office public notice dataset'},
+        verification:{status:'reported',label:'REGULATOR NOTICE',
+          note:'An entity submitted a cybersecurity-related breach notice to the Washington State Attorney General’s Office. This official public filing record is not an independently verified finding; it gives a submission day, not publication or attack time.'}
+      }),
+      sourceId:WASHINGTON_AG_SOURCE_ID,evidenceKind:'official-disclosure',disclosure
+    };
+    incident.location=normalizeReportLocation(incident);
+    incident.country=incident.location?.country||null;
+    incident.countryCode=incident.location?.countryCode||null;
+    incidents.push(incident);
+  }
+  // Date-only ordering is separate from reportedAt. Never imply midnight
+  // publication or incident chronology in source freshness and charts.
+  incidents.sort((a,b)=>b.disclosure.submittedDate.localeCompare(a.disclosure.submittedDate)||b.disclosure.recordId.localeCompare(a.disclosure.recordId,undefined,{numeric:true}));
+  return {incidents,stats:{totalItems:rows.length,accepted:incidents.length,skipped:0,filtered:0}};
+}
+
 /**
  * Parses a feed and returns normalized incidents, newest first.
  */
 export function normalizeSourceItems(source, xml, now = new Date()) {
+  if(source.parser==='washington-ag-disclosures')return normalizeWashingtonDisclosureRows(source,xml,now);
   const items = parseFeedItems(xml);
   const incidents = [];
   let skipped = 0;

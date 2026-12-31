@@ -12,12 +12,13 @@ import {
   reportTimestamp
 } from './format.js';
 
+import { sourceCheckMaxAgeMs } from '../telemetry/shared/source-freshness.js?v=27';
+
 const HOUR_MS = 60 * 60 * 1000;
 const HISTORY_HOURS = 24;
 
 // GitHub Pages refreshes on a roughly five-minute schedule, which is not
-// guaranteed. Once a successful source poll is 15 minutes old, never use
-// green "current" indicators on its behalf.
+// guaranteed. Snapshot freshness remains 15 minutes. The regulator source has its own slower scheduled check window.
 export const STALE_AFTER_MS = 15 * 60_000;
 const CLOCK_SKEW_MS = 60_000;
 
@@ -55,7 +56,7 @@ export function deriveSourceHealth(sources, generatedAt, now = Date.now(), conne
     const attempt = latestTimestamp(reportTimestamp(source?.lastAttemptAt), success, errorAt);
     const timeCredible = success !== null && success <= now + CLOCK_SKEW_MS &&
       (generatedMs === null || success <= generatedMs + CLOCK_SKEW_MS);
-    const recentSuccess = timeCredible && now - success < STALE_AFTER_MS;
+    const recentSuccess = timeCredible && now - success < sourceCheckMaxAgeMs(source);
     let status, label;
     if (source?.status === 'offline') {
       status = 'offline'; label = 'UNAVAILABLE';
@@ -413,7 +414,7 @@ export class HUDController {
           <button type="button" class="source-health-close" aria-label="Close source health">✕</button>
         </header>
         <div class="source-health-body">
-          <p class="source-health-note">A downloaded snapshot is not a live attack stream. GitHub Pages is scheduled to generate snapshots about every five minutes, but updates may be delayed. Some public publisher feeds can also be checked directly in your browser. Source status reflects the most recent real check, not the time an incident occurred.</p>
+          <p class="source-health-note">A downloaded snapshot is not a live attack stream. GitHub Pages is scheduled to generate snapshots about every five minutes, but updates may be delayed. Some public publisher feeds can also be checked directly in your browser. Source status reflects the most recent real check, not the time an incident occurred. The Washington AG notice dataset is checked every six hours; it is not a live attack feed.</p>
           <div class="source-health-overview"></div>
           <section class="source-health-collector-block" hidden>
             <h3>Hosted report collector</h3>
@@ -523,21 +524,30 @@ export class HUDController {
     const collectorHealth = collectorEnabled && actualCollectorSources.length
       ? deriveSourceHealth(actualCollectorSources, collector.generatedAt, now, collectorFresh ? 'live' : 'reconnecting', false) : null;
     const collectorCurrent = collectorFresh && collector?.status === 'online' && collectorHealth?.status === 'current';
+    // A recent official archive check is adequate until its slower poll is
+    // due, but it must never be counted as an actual hosted collector poll.
+    const officialSeed = collector?.sources?.find(source => source.id === 'washington-ag-disclosures' && source.transport === 'archive-seed');
+    const seedHealth = officialSeed ? deriveSourceHealth([officialSeed], collector.generatedAt, now, 'live', false) : null;
+    const archiveOfficialCurrent = Boolean(collectorFresh && seedHealth?.fresh === 1 &&
+      collectorHealth && collectorHealth.fresh === collectorHealth.total - 1);
+
     const collectorNote = document.getElementById('intel-collector-status');
     if (collectorNote) {
       collectorNote.hidden = !collectorEnabled;
       if (collectorEnabled) {
         let note;
         if (collectorCurrent) note = 'Hosted collector current · ' + collectorHealth.fresh + '/' + collectorHealth.total + ' feeds checked recently.';
+        else if (archiveOfficialCurrent) note = 'Hosted publisher feeds current · official notices from the recent archive; next regulator check when due.';
         else if (collectorFresh) note = 'Hosted collector connected · some source data is delayed or unavailable.';
         else if (collector?.status === 'connecting') note = 'Connecting to hosted collector · showing available GitHub reports while it wakes.';
         else note = 'Hosted collector unavailable or delayed · retaining available reports and retrying.';
         if (collectorNote.textContent !== note) collectorNote.textContent = note;
-        collectorNote.dataset.status = collectorCurrent ? 'current' : 'degraded';
+        collectorNote.dataset.status = collectorCurrent || archiveOfficialCurrent ? 'current' : 'degraded';
       }
     }
     if (collectorEnabled) {
       if (collectorCurrent) { label = 'COLLECTOR CURRENT'; short = 'COLLECTOR'; dotClass = 'green'; modeClass = 'mode-live'; }
+      else if (archiveOfficialCurrent) { label = 'COLLECTOR CURRENT · OFFICIAL ARCHIVE'; short = 'COLLECTOR'; dotClass = 'green'; modeClass = 'mode-live'; }
       else if (collectorFresh) { label = 'COLLECTOR CONNECTED · SOURCE DATA PARTIAL'; short = 'PARTIAL'; dotClass = 'yellow'; modeClass = 'mode-degraded'; }
       else if (collector?.status === 'connecting') { label = 'COLLECTOR CONNECTING · SAVED REPORTS'; short = 'WAKING'; dotClass = 'yellow'; modeClass = 'mode-degraded'; }
       else { label = 'COLLECTOR DELAYED · FALLBACK DATA'; short = 'FALLBACK'; dotClass = 'yellow'; modeClass = 'mode-degraded'; }

@@ -13,7 +13,8 @@ import {
   translationLabel,
   typeMeta
 } from './format.js';
-import { FILTER_DEFAULTS, coordinateKey, matchesObservatory, publishedTime } from './Observatory.js';
+import { FILTER_DEFAULTS, coordinateKey, matchesObservatory, publishedTime } from './Observatory.js?v=27';
+import { isOfficialDisclosure, submissionDay } from './Disclosure.js?v=27';
 
 const MAX_RENDERED_ITEMS = 80;
 
@@ -191,7 +192,11 @@ export class TelemetryFeed {
   }
 
   setIncidents(incidents) {
-    const incoming = (Array.isArray(incidents) ? [...incidents] : []).sort((a,b) => (publishedTime(b) ?? -Infinity) - (publishedTime(a) ?? -Infinity));
+    const incoming = (Array.isArray(incidents) ? [...incidents] : []).sort((a,b) => {
+      const left = publishedTime(a), right = publishedTime(b);
+      if (left !== null || right !== null) return (right ?? -Infinity) - (left ?? -Infinity);
+      return (submissionDay(b) || '').localeCompare(submissionDay(a) || '');
+    });
     if (this.isPaused) {
       const previousIds = new Set(this.incidents.map(incident => incident.id));
       this.pendingIncidents = incoming;
@@ -224,6 +229,9 @@ export class TelemetryFeed {
         incident.kindGroup,
         incident.country,
         incident.countryCode,
+        incident.disclosure?.notifyingEntity,
+        incident.disclosure?.authority,
+        incident.disclosure?.submittedDate,
         incident.location?.place,
         incident.location?.country,
         incident.source?.name,
@@ -264,7 +272,9 @@ export class TelemetryFeed {
         : incident.sector
           ? `Sector: ${incident.sector}`
           : '';
-    const verificationLabel = incident.legacyFilterReview ? 'ARCHIVED · REVIEW' : incident.verification?.label || 'PUBLIC REPORT';
+    const official = isOfficialDisclosure(incident);
+    const submitted = submissionDay(incident);
+    const verificationLabel = official ? 'REGULATOR NOTICE' : incident.legacyFilterReview ? 'ARCHIVED · REVIEW' : incident.verification?.label || 'PUBLIC REPORT';
     const tInfo = translationInfo(incident);
     const failedFieldsText = tInfo.failedFields.length ? ` · not translated: ${tInfo.failedFields.join(', ')}` : '';
     const translationTag = tInfo.untranslated
@@ -281,7 +291,7 @@ export class TelemetryFeed {
         <span class="feed-source">${escapeHtml(sourceName)}</span>
         ${incident.source?.retrieval === 'browser-direct' ? '<span class="feed-direct" title="Retrieved directly from the publisher in this browser">DIRECT</span>' : incident.source?.retrieval === 'remote-collector' ? '<span class="feed-direct" title="Retrieved by the hosted report collector">COLLECTOR</span>' : ''}
         ${translationTag}
-        <span class="feed-time" data-timestamp="${escapeHtml(incident.reportedAt || '')}" title="${escapeHtml(formatUTCDateTime(incident.reportedAt))}">${escapeHtml(formatRelativeTime(incident.reportedAt))}</span>
+        ${official ? `<span class="feed-time disclosure-day" title="Calendar submission date only; publication time and incident time not provided">${submitted ? `Filed ${escapeHtml(submitted)}` : 'Date unknown'}</span>` : `<span class="feed-time" data-timestamp="${escapeHtml(incident.reportedAt || '')}" title="${escapeHtml(formatUTCDateTime(incident.reportedAt))}">${escapeHtml(formatRelativeTime(incident.reportedAt))}</span>`}
       </div>
       <div class="feed-title">${escapeHtml(title)}</div>
       ${showSubtitle ? `<div class="feed-subtitle">${escapeHtml(incident.headline)}</div>` : ''}
@@ -291,7 +301,7 @@ export class TelemetryFeed {
       </div>
       <div class="feed-meta">
         <span class="feed-actor">${escapeHtml(detail)}</span>
-        <span class="feed-vector ${incident.verification?.status === 'unverified-claim' ? 'claim' : ''}">${escapeHtml(verificationLabel)}</span>
+        <span class="feed-vector ${official ? 'official' : incident.verification?.status === 'unverified-claim' ? 'claim' : ''}">${escapeHtml(verificationLabel)}</span>
       </div>
     `;
 

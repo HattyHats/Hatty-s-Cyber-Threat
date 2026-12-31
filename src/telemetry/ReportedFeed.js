@@ -7,14 +7,14 @@
  */
 
 import { reportTimestamp } from '../ui/format.js';
-import { normalizeReportLocation } from './shared/locations.js?v=26';
+import { normalizeReportLocation, isWashingtonDisclosure, WASHINGTON_AG_SOURCE_ID } from './shared/locations.js?v=27';
 import { DIRECT_SOURCE, createDirectState, parseDirectXml, normalizeDirectItems, readDirectXml,
-  updateDirectOverlay, directIdentity, mergeDirectArchive } from './DirectReportedFeed.js?v=26';
+  updateDirectOverlay, directIdentity, mergeDirectArchive } from './DirectReportedFeed.js?v=27';
 import { resolveCollectorUrl, createCollectorState, readCollectorJson, collectorSnapshotReady,
   collectorSourceCurrent, updateCollectorOverlay, removeCollectorOverlayRecords, rememberCollectorKeys, identifyCollectorNewReports,
   mergeCollectorArchive, COLLECTOR_INTERVAL_MS, LIVE_WATCH_INTERVAL_MS, COLLECTOR_TIMEOUT_MS, COLLECTOR_MAX_RETRY_MS
-} from './RemoteCollector.js?v=26';
-import { collectorSyncUrl, prepareCollectorResponse, CollectorRevisionError } from './CollectorSync.js?v=26';
+} from './RemoteCollector.js?v=27';
+import { collectorSyncUrl, prepareCollectorResponse, CollectorRevisionError } from './CollectorSync.js?v=27';
 
 const CLOCK_SKEW_MS = 60_000;
 const SOURCE_STATES = new Set(['online', 'degraded', 'offline', 'connecting']);
@@ -76,6 +76,12 @@ export function validateSnapshot(payload, now = Date.now()) {
       throw new Error('Invalid or duplicate incident record');
     }
     incidentIds.add(incident.id);
+    const claimsOfficial = incident.sourceId === WASHINGTON_AG_SOURCE_ID || incident.source?.id === WASHINGTON_AG_SOURCE_ID ||
+      incident.evidenceKind === 'official-disclosure' || incident.verification?.label === 'REGULATOR NOTICE';
+    if (claimsOfficial && (!isWashingtonDisclosure(incident) ||
+        incident.disclosure.submittedDate > new Date(now).toISOString().slice(0,10))) {
+      throw new Error('Invalid official disclosure record');
+    }
     const location = normalizeReportLocation(incident);
     return {
       ...incident,
