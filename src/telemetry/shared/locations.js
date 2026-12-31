@@ -6,6 +6,21 @@
  */
 
 import { COUNTRIES, COUNTRIES_BY_CODE, COUNTRIES_BY_CODE3 } from './countries.js';
+import { COUNTRY_LAND_POINTS } from './country-land-points.js?v=26';
+
+const MAP_NOTE = 'The marker is a representative land point in the affected country, not the organization, incident address or exact city.';
+const COUNTRY_SOURCE_IDS = new Set(['ransomware-live-claims', 'ransomware-live-attacks']);
+/** Validate and retrieve a country map anchor. No numeric coercion, no (0,0)
+ * fallback, no guessed geography when the mapped unit is unsupported. */
+export function countryLandPoint(code) {
+  const key = typeof code === 'string' ? code.trim().toUpperCase() : '';
+  if (!/^[A-Z]{2,3}$/.test(key)) return null;
+  const country = COUNTRIES_BY_CODE[key] || COUNTRIES_BY_CODE3[key];
+  if (!country || !Object.hasOwn(COUNTRY_LAND_POINTS, country.code)) return null;
+  const [lat,lon] = COUNTRY_LAND_POINTS[country.code];
+  return Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180
+    && !(lat === 0 && lon === 0) ? {country,lat,lon} : null;
+}
 
 const PRECISION_RANK = { city: 3, region: 2, country: 1 };
 
@@ -223,6 +238,11 @@ function buildAliasIndex() {
   const seen = new Map();
 
   const add = (rawAlias, data) => {
+    const map = countryLandPoint(data.code);
+    if (!map) return;
+    // The text may name a specific region or city. Geometry is always an
+    // independently validated *country* representative, not a victim site.
+    data = { ...data, lat: map.lat, lon: map.lon };
     const norm = normalizeText(rawAlias);
     if (!norm || norm.length < 3 || rawAlias.length <= 2) return;
     // Skip pronouns and political blocs that are not countries.
@@ -428,6 +448,8 @@ function toLocation(entry) {
     lat: entry.lat,
     lon: entry.lon,
     precision: entry.precision,
+    mapPrecision: 'country',
+    provenance: 'report-text',
     note: entry.note
   };
 }
@@ -459,30 +481,73 @@ export function matchLocation(title, summary) {
       return b.match.entry.norm.length - a.match.entry.norm.length;
     });
     // Multiple equally plausible affected countries don't justify one precise point.
-    if (candidates.some(candidate => candidate.evidence === candidates[0].evidence && candidate.match.entry.code !== candidates[0].match.entry.code)) return null;
+    if (candidates.some(candidate => candidate.match.entry.code !== candidates[0].match.entry.code)) return null;
     const location = toLocation(candidates[0].match.entry);
-    return { ...location, inferred: true, note: 'Approximate affected location inferred from the wording of the public report. Not independently verified.' + (location.precision === 'city' ? '' : ' The marker is the country centroid.') };
+    return { ...location, inferred: true, note: 'Approximate affected location inferred from the wording of the public report. Not independently verified. ' + MAP_NOTE };
   }
   return null;
 }
 
 /**
- * Resolves an ISO-2 or ISO-3 country code to a country-centroid location.
+ * Resolves an ISO-2 or ISO-3 code explicitly supplied as victim/affected-country
+ * metadata by a source to a vetted land representative.
  */
 export function locationFromCountryCode(code) {
-  if (!code) return null;
-  const key = String(code).trim().toUpperCase();
-  const country = COUNTRIES_BY_CODE[key] || COUNTRIES_BY_CODE3[key];
-  if (!country) return null;
+  const map = countryLandPoint(code);
+  if (!map) return null;
   return {
-    place: country.name,
-    country: country.name,
-    countryCode: country.code,
-    lat: country.lat,
-    lon: country.lon,
+    place: map.country.name,
+    country: map.country.name,
+    countryCode: map.country.code,
+    lat: map.lat,
+    lon: map.lon,
     precision: 'country',
-    note: 'Country reported by the source. The map point is the country centroid.'
+    mapPrecision: 'country',
+    provenance: 'source-country',
+    note: 'Country reported by the source. ' + MAP_NOTE
   };
+}
+
+/**
+ * Canonicalize both legacy and recent report locations at every trust boundary.
+ * Ignore incoming coordinates. Only recognized victim-country metadata or
+ * conservative matching against retained report wording can authorize a map
+ * marker. No sensor observation, origin coordinate, unknown region, or
+ * unverified claim without explicit metadata receives a location.
+ */
+export function normalizeReportLocation(incident) {
+  if (!incident || typeof incident !== 'object' || Array.isArray(incident)) return null;
+  const sourceId = incident.sourceId || incident.source?.id;
+  const kind = incident.kind || '';
+  if (/sensor|telemetry|dshield/i.test(String(sourceId || '')) || /sensor|telemetry|observation/i.test(String(kind))) return null;
+  const supplied = incident.location;
+  const structured = COUNTRY_SOURCE_IDS.has(sourceId)
+    && supplied && typeof supplied === 'object'
+    && (supplied.provenance === 'source-country'
+      || (typeof supplied.note === 'string' && supplied.note.startsWith('Country reported by the source.')))
+    && supplied.inferred !== true;
+  if (structured) {
+    const canonical = locationFromCountryCode(supplied.countryCode);
+    if (!canonical) return null;
+    // A conflicting label or top-level country code suggests corrupt metadata.
+    // Do not silently map the incident to a different country.
+    if (typeof supplied.country === 'string' && supplied.country.trim()
+      && normalizeText(supplied.country) !== normalizeText(canonical.country)) return null;
+    if (typeof incident.countryCode === 'string' && incident.countryCode.trim()
+      && countryLandPoint(incident.countryCode)?.country.code !== canonical.countryCode) return null;
+    return canonical;
+  }
+  // Leak-site claims must never infer a location from a victim's name or
+  // allegation text; source-supplied country metadata is the only supported
+  // map evidence for these unverified listings.
+  if (kind === 'ransomware_claim' || incident.verification?.status === 'unverified-claim') return null;
+  const headline = incident.headline || incident.title || '';
+  const summary = incident.summary || '';
+  const syntheticSummary = /^(?:No summary was provided|Reported cyberattack)|was reported as a cyberattack victim\.?$/i.test(summary);
+  // Headline-only and AI-omitted summaries are presentation text, not evidence.
+  const eligibleSummary = /headline-only|ai-omitted/i.test(String(incident.summaryProvenance || ''))
+    || syntheticSummary ? '' : summary;
+  return matchLocation(headline, eligibleSummary);
 }
 
 // Exposed for focused tests.

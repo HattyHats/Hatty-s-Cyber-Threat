@@ -14,6 +14,7 @@ import {
   typeMeta
 } from './format.js';
 import { analyzeImpact, attributionFor, findRelatedReports, isUnverifiedClaim } from './IncidentBrief.js';
+import { isCanonicalMapLocation } from './LiveWatch.js?v=26';
 
 export class DossierDrawer {
   /**
@@ -88,9 +89,7 @@ export class DossierDrawer {
   }
 
   _hasUsableLocation(incident) {
-    const location = incident?.location;
-    if (!location) return false;
-    return typeof location.lat === 'number' && typeof location.lon === 'number' && Number.isFinite(location.lat) && Number.isFinite(location.lon) && Math.abs(location.lat) <= 90 && Math.abs(location.lon) <= 180;
+    return isCanonicalMapLocation(incident?.location);
   }
 
   _renderDossier(incident) {
@@ -164,9 +163,9 @@ export class DossierDrawer {
           </div>
           <div class="city-name">${escapeHtml(location.place && location.place !== location.country ? location.place : location.country)}</div>
           ${location.place && location.place !== location.country ? `<div class="country-name">${escapeHtml(location.country)}</div>` : ''}
-          <div class="coord-val">LAT: ${Number(location.lat).toFixed(4)} | LON: ${Number(location.lon).toFixed(4)}</div>
-          <div class="sector-tag">${escapeHtml(precisionLabels[location.precision] || 'APPROXIMATE')} PRECISION</div>
-          <div class="location-note">${escapeHtml(location.note || 'Approximate location from the report.')} Not an attacker location.</div>
+          <div class="coord-val">MAP ANCHOR: ${Number(location.lat).toFixed(2)}°, ${Number(location.lon).toFixed(2)}°</div>
+          <div class="sector-tag">${escapeHtml(precisionLabels[location.precision] || 'APPROXIMATE')} REPORTED · COUNTRY MAP ANCHOR</div>
+          <div class="location-note">${escapeHtml(location.note || 'Representative land point for the reported country.')} Not a precise victim, city or attacker location.</div>
         </div>
       `
       : `

@@ -16,3 +16,6 @@ Public incident reports, headlines, and summaries are fetched from the sources l
 
 ## Expanded publisher coverage
 The new publisher feeds are used for source-linked headline metadata and publication dates only: TechCrunch Security, iTnews Australia, The Hacker News, Infosecurity Magazine, Security NEXT, Computer Weekly, Ars Technica Security, and KrebsOnSecurity. No new publisher article body or RSS summary is republished. Publishers retain their rights; readers are directed to the original articles.
+
+## Geographic marker references
+Country land anchors are derived from the public-domain Natural Earth v5.1.2 1:10m Admin 0 map units and lakes datasets. [Dataset release](https://github.com/nvkelso/natural-earth-vector/tree/v5.1.2/geojson) · [terms of use](https://www.naturalearthdata.com/about/terms-of-use/). These cartographic reference points are not precise incident locations or political claims.

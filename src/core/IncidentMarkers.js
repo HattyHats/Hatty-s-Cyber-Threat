@@ -3,13 +3,13 @@
  *
  * Draws one pulsing beacon per reported location. Reports that share the same
  * coordinates (for example, many country-level U.S. reports at the country
- * centroid) are grouped into one counted cluster. New reports get a beam pop
+ * land anchor) are grouped into one counted cluster. New reports get a beam pop
  * and expanding shockwave. There are no invented attack origin arcs: a marker
- * shows the location stated in the public report.
+ * represents a country supported by the public report, not an exact incident location.
  */
 
 import * as THREE from 'three';
-import { GLOBE_RADIUS, latLonToVector3 } from './Coordinates.js';
+import { GLOBE_RADIUS, latLonToVector3 } from './Coordinates.js?v=26';
 import { INCIDENT_TYPES } from '../config.js';
 import {
   escapeHtml,
@@ -21,6 +21,7 @@ import {
   typeMeta
 } from '../ui/format.js';
 import { getTooltipBounds } from '../ui/HUD.js';
+import { isCanonicalMapLocation } from '../ui/LiveWatch.js?v=26';
 
 const MAX_SNAPSHOT_MARKERS = 55;
 const MAX_MARKERS = 90;
@@ -31,11 +32,7 @@ const SELECTED_BEAM_HEIGHT = 14;
 const LOCATION_KEY_DECIMALS = 2;
 
 function hasUsableLocation(incident) {
-  const location = incident?.location;
-  if (!location) return false;
-  const lat = location.lat;
-  const lon = location.lon;
-  return Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180;
+  return isCanonicalMapLocation(incident?.location);
 }
 
 function locationKey(incident) {
@@ -80,6 +77,7 @@ export class IncidentMarkers {
     this.raycaster = new THREE.Raycaster();
     this.mouse = new THREE.Vector2();
     this.pointerDown = null;
+    this.motionPreference = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
     this._worldPos = new THREE.Vector3();
     this._normal = new THREE.Vector3();
     this._toCamera = new THREE.Vector3();
@@ -217,7 +215,7 @@ export class IncidentMarkers {
         <span class="tooltip-id">${escapeHtml(sourceName)}</span>
       </div>
       <div class="tooltip-target">${escapeHtml(title)}</div>
-      <div class="tooltip-actor">${escapeHtml(location)}</div>
+      <div class="tooltip-actor">${escapeHtml(location)} · country map anchor</div>
       <div class="tooltip-vector">Reported ${escapeHtml(formatRelativeTime(incident.reportedAt))} · ${escapeHtml(formatShortUTC(incident.reportedAt))}</div>
       ${translationTooltip}
       ${clusterNote}
@@ -345,6 +343,7 @@ export class IncidentMarkers {
       spawnElapsed: animate ? 0 : 1,
       spawnDuration: 0.6,
       flash: animate ? 1 : 0,
+      recentUntil: 0,
       pulseOffset: Math.random() * Math.PI * 2,
       selected: false
     };
@@ -497,6 +496,10 @@ export class IncidentMarkers {
   triggerPulse(incidentId) {
     const data = this._findMarkerByIncident(incidentId);
     if (!data) return false;
+    // A longer-lived halo makes a genuine newly received report easier to spot.
+    // The timer is set only by triggerPulse, never by the routine render loop.
+    data.recentUntil = performance.now() + 12_000;
+    if (this.motionPreference?.matches) return true;
 
     const worldPosition = new THREE.Vector3();
     data.group.getWorldPosition(worldPosition);
@@ -543,6 +546,8 @@ export class IncidentMarkers {
   update(delta) {
     const dt = Math.min(Math.max(delta, 0), 0.1);
     const toRemove = [];
+    const now = performance.now();
+    const reducedMotion = this.motionPreference?.matches;
 
     this.markers.forEach((data, key) => {
       data.age += dt;
@@ -557,8 +562,9 @@ export class IncidentMarkers {
       }
       this._setBeamHeight(data, data.currentHeight);
 
-      const baseScale = data.selected ? 1.55 : 1.0;
-      const pulse = baseScale + Math.sin(data.age * 3.2 + data.pulseOffset) * (data.selected ? 0.1 : 0.15);
+      const recent = data.recentUntil > now;
+      const baseScale = data.selected ? 1.55 : recent ? 1.65 : 1.0;
+      const pulse = baseScale + (reducedMotion ? 0 : Math.sin(data.age * 3.2 + data.pulseOffset) * (data.selected ? 0.1 : 0.15));
       data.ring.scale.setScalar(pulse);
 
       if (data.flash > 0) {
@@ -569,8 +575,8 @@ export class IncidentMarkers {
         data.core.scale.setScalar(1);
       }
 
-      data.materials.beam.opacity = (data.selected ? 0.9 : 0.5) + Math.sin(data.age * 4 + data.pulseOffset) * 0.12;
-      data.materials.ring.opacity = data.selected ? 1 : 0.78 + Math.sin(data.age * 3 + data.pulseOffset) * 0.12;
+      data.materials.beam.opacity = Math.min(1, (data.selected || recent ? 0.9 : 0.5) + (reducedMotion ? 0 : Math.sin(data.age * 4 + data.pulseOffset) * 0.12));
+      data.materials.ring.opacity = data.selected || recent ? 1 : 0.78 + (reducedMotion ? 0 : Math.sin(data.age * 3 + data.pulseOffset) * 0.12);
 
       if (data.age > data.maxAge && !this._markerIsSelected(data)) {
         toRemove.push(key);

@@ -4,18 +4,20 @@
  * report snapshot. New reports are picked up on each snapshot refresh.
  */
 
-import { configuredFeedOptions } from './config.js?v=25';
-import { CyberGlobe } from './core/Globe.js';
-import { IncidentMarkers } from './core/IncidentMarkers.js';
+import { configuredFeedOptions } from './config.js?v=26';
+import { CyberGlobe } from './core/Globe.js?v=26';
+import { IncidentMarkers } from './core/IncidentMarkers.js?v=26';
 import { SoundFX } from './audio/SoundFX.js';
-import { ReportedIncidentsAdapter } from './telemetry/ReportedFeed.js?v=25';
+import { ReportedIncidentsAdapter } from './telemetry/ReportedFeed.js?v=26';
 import { TelemetryFeed } from './ui/TelemetryFeed.js';
 import { Observatory, publishedTime } from './ui/Observatory.js';
-import { DossierDrawer } from './ui/DossierDrawer.js';
+import { DossierDrawer } from './ui/DossierDrawer.js?v=26';
 import { HUDController } from './ui/HUD.js';
 import { renderSensorSummary } from './ui/SensorActivity.js';
 import { renderDefensiveAlerts } from './ui/DefensiveAlerts.js';
-import { escapeHtml, locationLabel, translationLabel, typeMeta } from './ui/format.js';
+import { escapeHtml, formatShortUTC, locationLabel, translationLabel, typeMeta } from './ui/format.js';
+import { summarizeArrivalBatch, watchCadenceLabel, isNewArchiveArrival, isCanonicalMapLocation } from './ui/LiveWatch.js?v=26';
+import { analyzeImpact } from './ui/IncidentBrief.js';
 
 class ThreatSphereApp {
   constructor() {
@@ -42,6 +44,8 @@ class ThreatSphereApp {
     this.toastEl = null;
     this.toastIncident = null;
     this.toastTimer = null;
+    this.latestArrival = null;
+    this.liveWatchRequested = false;
 
     this._bootstrap();
   }
@@ -141,6 +145,7 @@ class ThreatSphereApp {
     this.feedAdapter.on('direct', state => this._handleDirect(state));
     this.feedAdapter.on('collector', state => this._handleCollector(state));
     this.feedAdapter.on('request', payload => this.hud?.updateRequest?.(payload));
+    this._bindLiveWatch();
     this.feedAdapter.start();
 
     console.log('[ThreatSphere 3D] Operational. Waiting for published reports and independent intelligence feeds.');
@@ -193,6 +198,7 @@ class ThreatSphereApp {
   _handleCollector(state) {
     this.collectorState = state || null;
     this.hud?.updateCollector(this.collectorState);
+    this._updateLiveWatch(this.collectorState);
     if (this.snapshotConnectionState !== 'live') this._handleConnection(this.snapshotConnectionState);
   }
 
@@ -200,6 +206,38 @@ class ThreatSphereApp {
     this.directFeed = state || null;
     this.hud?.updateDirect(this.directFeed, directOnly);
     if (this.snapshotConnectionState !== 'live') this._handleConnection(this.snapshotConnectionState);
+  }
+
+  _bindLiveWatch() {
+    const toggle = document.getElementById('live-watch-toggle');
+    const latest = document.getElementById('live-arrival-open');
+    toggle?.addEventListener('click', () => {
+      this.liveWatchRequested = Boolean(this.feedAdapter.setLiveWatch(!this.liveWatchRequested));
+      this._updateLiveWatch(this.collectorState, this.liveWatchRequested);
+      if (this.sound) this.sound.playClick();
+    });
+    latest?.addEventListener('click', () => {
+      const incident = this.currentIncidents.find(item => item.id === this.latestArrival?.id);
+      if (incident) this.selectIncident(incident, { focus: true });
+    });
+    this._updateLiveWatch(null);
+  }
+
+  _updateLiveWatch(state, requested = state?.liveWatch ?? this.liveWatchRequested) {
+    this.liveWatchRequested = Boolean(requested);
+    const toggle = document.getElementById('live-watch-toggle');
+    const value = document.getElementById('live-watch-value');
+    const cadence = document.getElementById('live-watch-cadence');
+    if (toggle) {
+      toggle.setAttribute('aria-pressed', String(this.liveWatchRequested));
+      toggle.classList.toggle('enabled', this.liveWatchRequested);
+      toggle.disabled = state?.enabled === false;
+    }
+    if (value) value.textContent = this.liveWatchRequested ? 'ON' : 'OFF';
+    if (cadence) {
+      const label = watchCadenceLabel(state, this.liveWatchRequested);
+      if (cadence.textContent !== label) cadence.textContent = label;
+    }
   }
 
   _bindFooterClearance() {
@@ -320,24 +358,33 @@ class ThreatSphereApp {
       if (this.seenIds.has(incident.id) || published === null || published > now) return false;
       // The first browser-direct batch may contain old reports, not new attacks.
       // A publisher-only change may pulse only after the adapter's next successful check.
-      return directNewIds.has(incident.id) || collectorNewIds.has(incident.id) || (archiveAdvanced && published >= previousSnapshotTime &&
-        !['browser-direct','remote-collector'].includes(incident.source?.retrieval));
+      return directNewIds.has(incident.id) || collectorNewIds.has(incident.id) || (archiveAdvanced && isNewArchiveArrival(incident, previousSnapshotTime, now));
     });
     // A correction or a returning historical record is not a new incident.
     for (const incident of incoming) this.seenIds.add(incident.id);
     while (this.seenIds.size > 12000) this.seenIds.delete(this.seenIds.values().next().value);
     this.hasBaseline = true;
     if (hasStaticTime) this.lastSnapshotTime = validSnapshotTime;
+    // The incremental collector often sends only updated source health.
+    // Avoid rebuilding map clusters and resetting hover state for unchanged data.
+    const signature = JSON.stringify(incoming);
+    const reportsChanged = signature !== this.reportSignature;
+    this.reportSignature = signature;
     this.currentIncidents = incoming;
+    const latestArrivalButton = document.getElementById('live-arrival-open');
+    if (latestArrivalButton && this.latestArrival) latestArrivalButton.hidden = !incoming.some(item => item.id === this.latestArrival.id);
 
     this.hud?.setLoading(false);
+    const rollingTimeFilter = this.telemetryFeed?.observatoryFilters?.window !== 'all';
+    if (!reportsChanged && !rollingTimeFilter && !this.telemetryFeed?.isPaused) return;
     this.telemetryFeed?.setIncidents(incoming);
     const visible = this._refreshView({ animateLatest: 0 });
     if (!isFirstBaseline && !this.telemetryFeed?.isPaused && arrivedSinceLastSnapshot.length > 0) {
       const visibleIds = new Set(visible.map(incident => incident.id));
-      for (const incident of arrivedSinceLastSnapshot.filter(i=>visibleIds.has(i.id)).sort((a,b)=>publishedTime(a)-publishedTime(b))) {
-        const plotted = this.markers?.triggerPulse(incident.id) || false;
-        this._announceNewReport(incident, plotted);
+      const batch = summarizeArrivalBatch(arrivedSinceLastSnapshot.filter(i => visibleIds.has(i.id)));
+      if (batch) {
+        const plottedIds = new Set(batch.pulseIds.filter(id => this.markers?.triggerPulse(id)));
+        this._announceNewReport(batch, plottedIds.has(batch.latest.id));
       }
     }
   }
@@ -355,39 +402,43 @@ class ThreatSphereApp {
     return filtered;
   }
 
-  _announceNewReport(incident, plotted) {
+  _announceNewReport(batch, plotted) {
+    this.latestArrival = batch.latest;
+    const status = document.getElementById('live-arrival-status');
+    const open = document.getElementById('live-arrival-open');
+    if (status) status.textContent = `${batch.count} newly received in view · ${batch.claims} unverified claim${batch.claims === 1 ? '' : 's'} · ${formatShortUTC(Date.now())}`;
+    if (open) open.hidden = false;
+    if (document.visibilityState === 'hidden') return;
     this.sound.playLaunch();
-    if (incident.kindGroup === 'RANSOMWARE') {
-      this.sound.playAlert();
-    }
-    this._showToast(incident, plotted);
+    this._showToast(batch, plotted);
   }
 
-  _showToast(incident, plotted) {
+  _showToast(batch, plotted) {
     if (!this.toastEl) return;
-
+    const incident = batch.latest;
     this.toastIncident = incident;
     const meta = typeMeta(incident);
     const title = incident.title || incident.headline || 'New report';
     const location = locationLabel(incident);
-    const kicker = plotted
-      ? 'NEW REPORT ON GLOBE'
-      : incident.location ? 'NEW REPORT RECEIVED' : 'NEW REPORT · LOCATION NOT STATED';
+    const kicker = batch.count > 1
+      ? `${batch.count} REPORTS RECEIVED · LATEST BELOW`
+      : plotted ? 'NEW REPORT ON GLOBE' : incident.location ? 'NEW REPORT RECEIVED' : 'NEW REPORT · LOCATION NOT STATED';
     const translationNote = translationLabel(incident);
-
+    const verification = incident.verification?.label || (batch.latestIsClaim ? 'UNVERIFIED CLAIM' : 'PUBLIC REPORT');
+    const impact = analyzeImpact(incident);
     this.toastEl.innerHTML = `
       <span class="toast-kicker ${meta.badgeClass}">${escapeHtml(kicker)}</span>
       <span class="toast-title">${escapeHtml(title)}</span>
-      <span class="toast-meta">${escapeHtml(incident.typeLabel || meta.label)} · ${escapeHtml(location)} · ${escapeHtml(incident.source?.name || 'Public source')}${translationNote ? ` · ${escapeHtml(translationNote.toUpperCase())}` : ''}</span>
+      <span class="toast-meta">${escapeHtml(verification)} · ${escapeHtml(location)} · ${escapeHtml(incident.source?.name || 'Public source')}${translationNote ? ` · ${escapeHtml(translationNote.toUpperCase())}` : ''}</span>
+      <span class="toast-meta">Published ${escapeHtml(formatShortUTC(incident.reportedAt))} · ${escapeHtml(impact.severity)}</span>
+      <span class="toast-meta">Open evidence &amp; affected location →</span>
     `;
     this.toastEl.hidden = false;
     this.toastEl.classList.remove('show');
-    // Restart the slide-in animation for each report.
     void this.toastEl.offsetWidth;
     this.toastEl.classList.add('show');
-
     clearTimeout(this.toastTimer);
-    this.toastTimer = setTimeout(() => this._hideToast(), 6500);
+    this.toastTimer = setTimeout(() => this._hideToast(), 8500);
   }
 
   _hideToast() {
@@ -404,7 +455,7 @@ class ThreatSphereApp {
     this.selectedIncidentId = incident.id;
     this.telemetryFeed?.revealIncident(incident);
     this.markers?.selectIncident(incident.id);
-    if (focus && incident.location && this.globe && Number.isFinite(incident.location.lat) && Number.isFinite(incident.location.lon)) {
+    if (focus && this.globe && isCanonicalMapLocation(incident.location)) {
       this.globe.focusOn(incident.location.lat, incident.location.lon, 220, 1100);
     }
     if (this.observatory?.container) this.observatory.container.open = false;

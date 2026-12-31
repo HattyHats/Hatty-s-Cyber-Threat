@@ -14,10 +14,14 @@ export const GLOBE_RADIUS = 100;
  * @returns {THREE.Vector3}
  */
 export function latLonToVector3(lat, lon, radius = GLOBE_RADIUS) {
-  const safeLat = Math.max(-90, Math.min(90, Number(lat) || 0));
-  const safeLon = Math.max(-180, Math.min(180, Number(lon) || 0));
-  const phi = (90 - safeLat) * (Math.PI / 180);
-  const theta = (safeLon + 180) * (Math.PI / 180);
+  // Invalid coordinates must never silently become a plausible marker at 0,0.
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180 ||
+      !Number.isFinite(radius) || radius <= 0) {
+    throw new RangeError('Invalid spherical coordinates');
+  }
+  const phi = (90 - lat) * (Math.PI / 180);
+  // Same longitude convention as Three.js default equirectangular sphere UV.
+  const theta = (lon + 180) * (Math.PI / 180);
 
   const x = -(radius * Math.sin(phi) * Math.cos(theta));
   const z = radius * Math.sin(phi) * Math.sin(theta);

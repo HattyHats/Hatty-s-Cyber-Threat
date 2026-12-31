@@ -15,7 +15,7 @@ import { readFile, stat, realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { SOURCES } from './server/feeds.mjs';
 import { getTranslationStats } from './server/translate.mjs';
-import { TrackerStore } from './server/tracker.mjs';
+import { TrackerStore, sourcePollDelay, sourceTimerDelay } from './server/tracker.mjs';
 import { fetchDefensiveAlerts, normalizeDefensiveAlerts } from './server/defensive-alerts.mjs';
 import { fetchSensorSummary } from './server/sensor-summary.mjs';
 import { validateSensorSummary } from './src/data/SensorSummary.js';
@@ -109,7 +109,8 @@ function currentSnapshot() {
 }
 
 async function pollAndLog(source, { silent = false } = {}) {
-  const result = await store.pollSource(source);
+  const result = await store.pollSource(source,{respectSchedule:true});
+  if (result.deferred) return result; // no request, no collector freshness advance
   if (result.added.length || result.refreshed.length) revisions.publish(store.sortedIncidents());
   collectorPolled.add(source.id);
   const completedState=store.sourceStatusList().find(state=>state.id===source.id);
@@ -151,20 +152,12 @@ function scheduleSource(source, delayMs) {
   const existing = pollTimers.get(source.id);
   if (existing) clearTimeout(existing);
 
-  const jitter = 0.92 + Math.random() * 0.16;
-  const delay = Math.max(10_000, Math.round(delayMs * jitter));
+  const delay = sourceTimerDelay(delayMs);
   const timer = setTimeout(async () => {
     if (shuttingDown) return;
     const result = await pollAndLog(source);
     const state = store.sourceStates.get(source.id);
-    let nextDelay = source.intervalMs;
-
-    if (!result.ok) {
-      const backoff = Math.min(30_000 * Math.max(1, state.failureCount), 5 * 60_000);
-      nextDelay = Math.max(result.retryAfterMs || 0, backoff);
-    }
-
-    scheduleSource(source, nextDelay);
+    scheduleSource(source,sourcePollDelay(source,state,result));
   }, delay);
   pollTimers.set(source.id, timer);
 }
@@ -180,11 +173,7 @@ async function bootstrap() {
       return;
     }
     const result = await pollAndLog(source, { silent: true });
-    let nextDelay = source.intervalMs;
-    if (!result.ok) {
-      nextDelay = Math.max(result.retryAfterMs || 0, Math.min(30_000 * Math.max(1, state.failureCount), 5 * 60_000));
-    }
-    scheduleSource(source, nextDelay);
+    scheduleSource(source,sourcePollDelay(source,state,result));
   }));
 
   bootstrapDone = true;

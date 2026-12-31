@@ -2,7 +2,7 @@
  * Archive, publisher and collector freshness remain separate. No service pings are
  * required when this page is hidden, stopped, or the collector is not configured. */
 import { reportTimestamp } from '../ui/format.js';
-import { mergeDirectArchive } from './DirectReportedFeed.js';
+import { mergeDirectArchive } from './DirectReportedFeed.js?v=26';
 
 const MAX_SNAPSHOT_BYTES = 8_000_000;
 const MAX_SESSION_COLLECTOR_RECORDS = 700;
@@ -12,6 +12,7 @@ const CLOCK_SKEW_MS = 60_000;
 const COLLECTOR_PATHS = new Set(['/api/incidents', '/data/snapshot.json']);
 const LOOPBACK = new Set(['localhost','127.0.0.1','::1','[::1]']);
 export const COLLECTOR_INTERVAL_MS = 60_000;
+export const LIVE_WATCH_INTERVAL_MS = 15_000;
 export const COLLECTOR_TIMEOUT_MS = 90_000;
 export const COLLECTOR_MAX_RETRY_MS = 5 * 60_000;
 
@@ -65,7 +66,9 @@ export function createCollectorState(url) {
     enabled: Boolean(url), status: url ? 'connecting' : 'disabled', origin: url ? new URL(url).origin : null,
     lastAttemptAt:null,lastSuccessAt:null,lastErrorAt:null,lastError:null,
     generatedAt:null,lastCollectionAt:null,archiveGeneratedAt:null,sources:[],
-    accepted:0,retained:0,active:false,seedStatus:null,ready:false
+    accepted:0,retained:0,active:false,seedStatus:null,ready:false,
+    liveWatch:false,watchActive:false,intervalMs:COLLECTOR_INTERVAL_MS,syncMode:null,
+    paused:false,checking:false,nextCheckAt:null
   };
 }
 
@@ -170,19 +173,39 @@ export function rememberCollectorKeys(known, incidents) {
   while (known.size > MAX_STORED_COLLECTOR_KEYS) known.delete(known.values().next().value);
 }
 
-export function identifyCollectorNewReports(incoming, {known, archive, directOverlay, collectorOverlay, previousSuccessAt, now, hasLoaded}) {
-  if (!hasLoaded) return [];
+export function identifyCollectorNewReports(incoming, {known, archive, directOverlay, collectorOverlay,
+    previousSuccessAt, previousCollector, currentCollector, mode, now, hasLoaded}) {
+  // A protocol full/pending/unchanged response is not proof that retained or
+  // recovered history is a new arrival. Legacy full-only deployments retain
+  // the earlier, conservatively publication-based rule while rolling over.
+  if (!hasLoaded || !['delta','legacy'].includes(mode)) return [];
   const prior = temporal(previousSuccessAt);
-  if (prior === null) return [];
+  const priorCollection = temporal(previousCollector?.collector?.lastCollectionAt) ?? temporal(previousCollector?.generatedAt);
+  const currentCollection = temporal(currentCollector?.collector?.lastCollectionAt) ?? temporal(currentCollector?.generatedAt);
+  if ((mode === 'legacy' && prior === null) ||
+      (mode === 'delta' && (priorCollection === null || currentCollection === null))) return [];
+  const priorSources = new Map((previousCollector?.sources || []).filter(s=>s?.transport==='collector').map(s=>[s.id,s]));
   const other = new Set();
   for (const report of [...(archive?.incidents || []),...directOverlay.values(),...collectorOverlay.values()]) {
     other.add(keyFor(report)); other.add('id:' + report.id);
   }
+  const dayAgo = now - 86_400_000;
   return incoming.filter(report => {
     const published = temporal(report.reportedAt);
-    return published !== null && published >= prior && published <= now &&
-      !known.has(keyFor(report)) && !known.has('id:' + report.id) &&
-      !other.has(keyFor(report)) && !other.has('id:' + report.id);
+    if (published === null || published > now || published < dayAgo ||
+      known.has(keyFor(report)) || known.has('id:' + report.id) ||
+      other.has(keyFor(report)) || other.has('id:' + report.id)) return false;
+    if (mode === 'legacy') return published >= prior;
+    // The same source's last successful completed poll is the strongest
+    // evidence boundary. Sources are concurrent and a received report may
+    // finish translation after a different source advances the global clock.
+    // Fall back to the accepted collector generation when no real previous
+    // same-source success is known. Never use a browser download timestamp.
+    const observed = temporal(report.firstSeenAt);
+    const priorSource = temporal(priorSources.get(report.sourceId || report.source?.id)?.lastSuccessAt);
+    const cutoff = priorSource !== null && priorSource <= priorCollection ? priorSource : priorCollection;
+    return observed !== null && observed >= cutoff && observed <= now &&
+      observed <= currentCollection && published <= observed;
   }).map(report=>report.id);
 }
 

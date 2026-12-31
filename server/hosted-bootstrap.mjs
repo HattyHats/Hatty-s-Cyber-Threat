@@ -4,7 +4,7 @@
  */
 import { stat, readFile } from 'node:fs/promises';
 import { SOURCES } from './feeds.mjs';
-import { validateSnapshot, MAX_STORED_INCIDENTS } from './tracker.mjs';
+import { validateSnapshot, MAX_STORED_INCIDENTS, sourceDueDelay } from './tracker.mjs';
 
 export const PUBLIC_SEED_URL = 'https://hattyhats.github.io/Hatty-s-Cyber-Threat/data/snapshot.json';
 export const PUBLIC_ORIGIN = 'https://hattyhats.github.io';
@@ -108,9 +108,7 @@ export async function loadCollectorSeed({
 }
 
 export function seededPollDelay(state,intervalMs,now=Date.now()) {
-  const stamp = state?.lastAttemptAt || state?.lastSuccessAt || state?.lastErrorAt;
-  const time=typeof stamp==='string'?Date.parse(stamp):NaN;
-  return Number.isFinite(time)&&time<=now+60_000 ? Math.max(0,intervalMs-(now-time)) : 0;
+  return sourceDueDelay({intervalMs},state,now,{respectInterval:true});
 }
 
 function explicitLoopbackOrigin(value) {

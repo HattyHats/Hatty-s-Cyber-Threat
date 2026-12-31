@@ -4,7 +4,7 @@ import { ReportedIncidentsAdapter, validateSnapshot } from '../src/telemetry/Rep
 import { prepareCollectorResponse, collectorSyncUrl } from '../src/telemetry/CollectorSync.js';
 import {
   resolveCollectorUrl, readCollectorJson, collectorSnapshotReady, collectorSourceCurrent,
-  createCollectorState, updateCollectorOverlay, mergeCollectorArchive, COLLECTOR_INTERVAL_MS
+  createCollectorState, updateCollectorOverlay, mergeCollectorArchive, identifyCollectorNewReports, COLLECTOR_INTERVAL_MS, LIVE_WATCH_INTERVAL_MS
 } from '../src/telemetry/RemoteCollector.js';
 
 const NOW=Date.parse('2026-12-31T20:00:00Z');
@@ -258,7 +258,7 @@ test('one full baseline, tiny unchanged response and delta updates preserve the 
     assert.equal(health.at(-1).sources[0].lastSuccessAt,source(time).lastSuccessAt);
     assert.deepEqual(snapshots.at(-1).collectorNewIds,[]);
     time+=COLLECTOR_INTERVAL_MS;
-    const newer=report('brand-new',time-1000);
+    const newer=report('brand-new',time-1000,{firstSeenAt:iso(time)});
     next=synced('delta',time,{rev:revision('b'),base:revision('a'),removedIds:['to-remove','archive-shared'],
       upserts:[{...correction,title:'Correction received',firstSeenAt:iso(time)},newer],meta:{stats:{total:2}}});
     await adapter._refreshCollector();
@@ -366,4 +366,236 @@ test('unchanged inventory with a newer epoch resets cursor then recovers from fu
     assert.equal(snapshots.at(-1).collectorOnly,1);
     assert.deepEqual(snapshots.at(-1).collectorNewIds,[]);
   }finally{adapter.stop();}
+});
+
+test('Live Watch is session opt-in and changes only ready incremental collector checks from 60s to 15s',async()=>{
+  let time=NOW, requests=0;
+  const item=report('stable-watch');
+  let next=synced('full',NOW,{incidents:[item],meta:{stats:{total:1}}});
+  const states=[];
+  const adapter=new ReportedIncidentsAdapter({collectorUrl:URL,directEnabled:false,now:()=>time,
+    collectorFetchImpl:async()=>{requests++;return json(next);}});
+  adapter.on('collector',s=>states.push(s));
+  try{
+    adapter.isRunning=true;
+    await adapter._refreshCollector();
+    assert.equal(states.at(-1).liveWatch,false);
+    assert.equal(states.at(-1).intervalMs,COLLECTOR_INTERVAL_MS);
+    assert.equal(adapter.collectorNextAt,NOW+60_000);
+    assert.equal(states.at(-1).syncMode,'incremental');
+
+    time+=10_000;
+    assert.equal(adapter.setLiveWatch(true),true);
+    assert.equal(states.at(-1).watchActive,true);
+    assert.equal(states.at(-1).intervalMs,LIVE_WATCH_INTERVAL_MS);
+    assert.equal(adapter.collectorNextAt,NOW+15_000);
+    assert.equal(states.at(-1).nextCheckAt,iso(NOW+15_000));
+    assert.equal(requests,1);
+    await adapter._refreshCollector();assert.equal(requests,1,'not yet due');
+    time=adapter.collectorNextAt;
+    next=synced('unchanged',time,{rev:revision('a'),base:revision('a'),meta:{stats:{total:1}}});
+    await adapter._refreshCollector();
+    assert.equal(requests,2);
+    assert.equal(adapter.collectorNextAt,time+15_000);
+    assert.equal(states.at(-1).lastSuccessAt,iso(time));
+    assert.equal(states.at(-1).checking,false);
+    assert.equal(adapter.collectorOverlay.size,1);
+    // Rapid manual retries and repeated identical selection cannot duplicate.
+    await adapter._refreshCollector();
+    adapter.setLiveWatch(true);assert.equal(requests,2);
+    const last=time;
+    time+=1_000;
+    assert.equal(adapter.setLiveWatch(false),false);
+    assert.equal(states.at(-1).watchActive,false);
+    assert.equal(states.at(-1).intervalMs,60_000);
+    assert.equal(adapter.collectorNextAt,last+60_000);
+    await adapter._refreshCollector();assert.equal(requests,2);
+    assert.equal(new ReportedIncidentsAdapter({collectorUrl:URL,directEnabled:false}).collectorLiveWatch,false);
+  }finally{adapter.stop();}
+});
+
+test('Live Watch selection waits for incremental baseline, falls back at startup/legacy, honors outage backoff, and restores only on recovery',async()=>{
+  let time=NOW, requests=0, fail=false;
+  let next=hosted([report('legacy-baseline')],time);
+  const states=[];
+  const adapter=new ReportedIncidentsAdapter({collectorUrl:URL,directEnabled:false,now:()=>time,
+    collectorFetchImpl:async()=>{requests++;if(fail)throw Error('fixture outage');return json(next);}});
+  adapter.on('collector',s=>states.push(s));
+  try{
+    adapter.setLiveWatch(true);
+    assert.equal(states.at(-1).liveWatch,true);
+    assert.equal(states.at(-1).intervalMs,60_000);
+    assert.equal(states.at(-1).watchActive,false);
+    adapter.isRunning=true;
+    await adapter._refreshCollector();
+    assert.equal(states.at(-1).syncMode,'legacy');
+    assert.equal(adapter.collectorNextAt,time+60_000);
+    time=adapter.collectorNextAt;
+    next=synced('full',time,{incidents:[report('legacy-baseline')]});
+    await adapter._refreshCollector();
+    assert.equal(states.at(-1).watchActive,true);
+    assert.equal(adapter.collectorNextAt,time+15_000);
+    time=adapter.collectorNextAt;
+    fail=true;
+    await adapter._refreshCollector();
+    assert.equal(states.at(-1).watchActive,false);
+    assert.equal(states.at(-1).intervalMs,60_000);
+    assert.equal(adapter.collectorNextAt,time+60_000);
+    time=adapter.collectorNextAt;
+    await adapter._refreshCollector();
+    assert.equal(states.at(-1).intervalMs,120_000);
+    const originalDue=adapter.collectorNextAt;
+    time+=1_000;
+    adapter.setLiveWatch(false);adapter.setLiveWatch(true);
+    assert.equal(adapter.collectorNextAt,originalDue,'watch toggling cannot skip outage backoff');
+    await adapter._refreshCollector();assert.equal(requests,4);
+
+    time=adapter.collectorNextAt;
+    fail=false;
+    next=synced('pending',time,{rev:null,base:null,meta:{collector:{ready:false,bootstrapComplete:false,lastCollectionAt:null}}});
+    await adapter._refreshCollector();
+    assert.equal(states.at(-1).ready,false);
+    assert.equal(states.at(-1).watchActive,false);
+    assert.equal(states.at(-1).intervalMs,60_000);
+    time=adapter.collectorNextAt;
+    next=synced('full',time,{rev:revision('b'),epoch:'new-process-epoch',incidents:[report('new-process')]});
+    await adapter._refreshCollector();
+    assert.equal(states.at(-1).status,'online');
+    assert.equal(states.at(-1).watchActive,true);
+    assert.equal(adapter.collectorNextAt,time+15_000);
+  }finally{adapter.stop();}
+});
+
+test('Live Watch never aborts/restarts for toggle or overlaps a request; hidden tab cancellation respects latest selected rate',async()=>{
+  let time=NOW, requests=0, signal;
+  const originalDocument=globalThis.document;
+  const doc=new EventTarget();doc.visibilityState='visible';globalThis.document=doc;
+  const states=[];
+  const adapter=new ReportedIncidentsAdapter({collectorUrl:URL,directEnabled:false,now:()=>time,
+    pollIntervalMs:600_000,fetchImpl:async()=>json(archive()),
+    collectorFetchImpl:async(_,o)=>{
+      requests++;
+      signal=o.signal;
+      if(requests===1) return json(synced('full',time,{incidents:[report('baseline-watch')]}));
+      return new Promise((resolve,reject)=>{signal.addEventListener('abort',()=>reject(Error('fixture aborted')),{once:true});});
+    }});
+  adapter.on('collector',s=>states.push(s));
+  try{
+    adapter.start();
+    for(let i=0;i<20&&!adapter.collectorHasLoaded;i++)await tick();
+    assert.equal(adapter.collectorHasLoaded,true);
+    adapter.setLiveWatch(true);
+    time=adapter.collectorNextAt;
+    const pending=adapter._refreshCollector();
+    assert.equal(requests,2);
+    assert.equal(states.at(-1).checking,true);
+    adapter.setLiveWatch(false);adapter.setLiveWatch(true);adapter.setLiveWatch(false);
+    assert.equal(signal.aborted,false,'toggle does not cancel an ongoing refresh');
+    await adapter._refreshCollector();
+    assert.equal(requests,2);
+    const started=time;
+    doc.visibilityState='hidden';doc.dispatchEvent(new Event('visibilitychange'));
+    await pending;
+    assert.equal(signal.aborted,true);
+    assert.equal(adapter.collectorTimer,null);
+    assert.equal(states.at(-1).paused,true);
+    assert.equal(states.at(-1).watchActive,false);
+    assert.equal(states.at(-1).nextCheckAt,null);
+    assert.equal(adapter.collectorNextAt,started+60_000,'latest normal mode applies to a hidden-cancelled attempt');
+    time=started+15_000;
+    doc.visibilityState='visible';doc.dispatchEvent(new Event('visibilitychange'));
+    assert.equal(requests,2,'no immediate extra request after cancelling or toggling');
+    assert.equal(states.at(-1).paused,false);
+    doc.visibilityState='hidden';doc.dispatchEvent(new Event('visibilitychange'));
+    time=started+60_000;
+    doc.visibilityState='visible';doc.dispatchEvent(new Event('visibilitychange'));
+    assert.equal(requests,3,'one due request on resume');
+  }finally{
+    adapter.stop();
+    if(originalDocument===undefined)delete globalThis.document;else globalThis.document=originalDocument;
+  }
+});
+
+test('newly received collector deltas use actual first observation and same-source prior poll, not browser fetch or occurrence time',()=>{
+  const time=NOW+15_000;
+  const previouslyPublished=NOW-5*60_000;
+  const a=report('concurrent-receipt',previouslyPublished,{firstSeenAt:iso(NOW-30_000)});
+  const b=report('new-receipt',previouslyPublished,{firstSeenAt:iso(NOW+5_000)});
+  const old=report('old-history',NOW-25*60*60_000,{firstSeenAt:iso(NOW+5_000)});
+  const oldObservation=report('old-observation',previouslyPublished,{firstSeenAt:iso(NOW-120_000)});
+  const future=report('future-publication',time+1,{firstSeenAt:iso(time)});
+  const noDate=report('undated',null,{firstSeenAt:iso(time)});
+  const noObservation=report('unobserved',previouslyPublished,{firstSeenAt:null});
+  const known=report('known-correction',previouslyPublished,{firstSeenAt:iso(time)});
+  const sameArchive=report('archive-copy',previouslyPublished,{firstSeenAt:iso(time)});
+  const sameDirect=report('direct-copy',previouslyPublished,{firstSeenAt:iso(time)});
+  const sameCollector=report('collector-copy',previouslyPublished,{firstSeenAt:iso(time)});
+  const prior=hosted([],NOW,{sources:[source(NOW-90_000),source(NOW,{id:'other-source'})]});
+  const input=[a,b,old,oldObservation,future,noDate,noObservation,known,sameArchive,sameDirect,sameCollector];
+  const opts={hasLoaded:true,mode:'delta',now:time,previousSuccessAt:iso(NOW),
+    previousCollector:prior,currentCollector:hosted([],time),
+    known:new Set(['id:'+known.id]),archive:archive([sameArchive]),
+    directOverlay:new Map([[sameDirect.id,sameDirect]]),
+    collectorOverlay:new Map([[sameCollector.id,sameCollector]])};
+  assert.deepEqual(identifyCollectorNewReports(input,opts),['concurrent-receipt','new-receipt']);
+  assert.deepEqual(identifyCollectorNewReports(input,{...opts,mode:'full'}),[]);
+  assert.deepEqual(identifyCollectorNewReports(input,{...opts,hasLoaded:false}),[]);
+  // Without earlier evidence from this publisher, the global completed
+  // collector clock is used as a conservative boundary.
+  const noSourceHistory={...prior,sources:[]};
+  assert.deepEqual(identifyCollectorNewReports(input,{...opts,previousCollector:noSourceHistory}),['new-receipt']);
+});
+
+test('validated collector delta announces earlier publisher date only for a genuinely new observation; correction and restart full are quiet',async()=>{
+  let time=NOW;
+  const base=report('existing',NOW-60_000);
+  let next=synced('full',NOW,{rev:revision('a'),incidents:[base]});
+  const snapshots=[];
+  const adapter=new ReportedIncidentsAdapter({collectorUrl:URL,directEnabled:false,now:()=>time,
+    collectorFetchImpl:async()=>json(next)});
+  adapter.on('snapshot',p=>snapshots.push(p));
+  try{
+    adapter.setLiveWatch(true);
+    adapter.isRunning=true;
+    await adapter._refreshCollector();
+    assert.deepEqual(snapshots.at(-1).collectorNewIds,[]);
+    time=adapter.collectorNextAt;
+    const delayed=report('rss-delayed',NOW-10*60_000,{firstSeenAt:iso(time-1_000)});
+    const historical=report('historical-backlog',NOW-2*86_400_000,{firstSeenAt:iso(time)});
+    const corrected={...base,title:'Corrected known report',firstSeenAt:iso(time)};
+    next=synced('delta',time,{rev:revision('b'),base:revision('a'),upserts:[delayed,historical,corrected],meta:{stats:{total:3}}});
+    await adapter._refreshCollector();
+    assert.deepEqual(snapshots.at(-1).collectorNewIds,['rss-delayed']);
+    assert.equal(snapshots.at(-1).incidents.find(i=>i.id==='rss-delayed').reportedAt,delayed.reportedAt);
+    time=adapter.collectorNextAt;
+    next=synced('delta',time,{rev:revision('c'),base:revision('b'),upserts:[{...delayed,title:'Correction to delayed RSS report'}]});
+    await adapter._refreshCollector();
+    assert.deepEqual(snapshots.at(-1).collectorNewIds,[]);
+    time=adapter.collectorNextAt;
+    next=synced('full',time,{rev:revision('d'),epoch:'restart-process',incidents:[report('restart-new',time-1_000,{firstSeenAt:iso(time)})]});
+    await adapter._refreshCollector();
+    assert.deepEqual(snapshots.at(-1).collectorNewIds,[]);
+    assert.ok(snapshots.at(-1).incidents.some(i=>i.id==='rss-delayed'),'cold restart retains existing session reports');
+  }finally{adapter.stop();}
+});
+
+test('snapshot validation uses canonical source-country land location, rejects conflicting raw geography, and does not infer claims',()=>{
+  const structured=report('structured-place',NOW-1000,{
+    title:'Unverified organization listing',kind:'ransomware_claim',sourceId:'ransomware-live-claims',
+    source:{id:'ransomware-live-claims',url:'https://example.test/structured'},
+    verification:{status:'unverified-claim',label:'UNVERIFIED CLAIM'},
+    location:{countryCode:'US',country:'United States',lat:0,lon:0,note:'Country reported by the source.'},
+    country:'United States',countryCode:'US'
+  });
+  const conflicting={...structured,id:'conflicting-location',countryCode:'GB'};
+  const noSourceEvidence={...structured,id:'no-evidence',sourceId:'fixture',source:{id:'fixture'},location:{...structured.location,note:'Unverified guess'}};
+  const snapshot=validateSnapshot(archive([structured,conflicting,noSourceEvidence]),NOW);
+  const canonical=snapshot.incidents[0];
+  assert.equal(canonical.countryCode,'US');
+  assert.equal(canonical.country,canonical.location.country);
+  assert.equal(canonical.location.provenance,'source-country');
+  assert.ok(canonical.location.lat!==0 || canonical.location.lon!==0,'supplied ocean coordinate not used');
+  assert.equal(snapshot.incidents[1].location,null);
+  assert.equal(snapshot.incidents[1].countryCode,null);
+  assert.equal(snapshot.incidents[2].location,null);
 });

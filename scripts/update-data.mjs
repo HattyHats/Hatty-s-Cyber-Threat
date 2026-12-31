@@ -139,16 +139,21 @@ async function main() {
     fetchDefensiveAlerts(previous?.defensiveAlerts),
     fetchSensorSummary(previous?.sensorSummary)
   ]);
-  const results = await store.pollAll({ now: new Date() });
+  const results = await store.pollAll({respectSchedule:true});
 
   for (let index = 0; index < SOURCES.length; index += 1) {
     const source = SOURCES[index];
     const result = results[index];
+    if (result.deferred) {
+      console.log(`[update] ${source.id}: deferred until due; no publisher request made`);
+      continue;
+    }
     if (!result.ok) {
       console.warn(`[update] ${source.id}: failed (${result.error})`);
       continue;
     }
     const parts = [
+      ...(result.notModified ? ['304 not modified; previous public reports retained'] : []),
       `${result.stats.totalItems} item(s)`,
       `${result.added.length} new`,
       `${result.refreshed.length} refreshed`
@@ -161,8 +166,11 @@ async function main() {
   const snapshot = store.getSnapshot({ loading: false });
   [snapshot.defensiveAlerts, snapshot.sensorSummary] = await sidePanels;
   const okCount = results.filter((result) => result.ok).length;
-  if (okCount === 0 && snapshot.stats.total === 0) {
-    throw new Error('All feeds failed and there is no previous report data to publish.');
+  // An intentionally deferred source did not succeed OR fail this run.
+  // A validated prior successful empty feed is still a usable archive.
+  const retainedSuccess=snapshot.sources.some(source=>Number.isFinite(Date.parse(source.lastSuccessAt || '')));
+  if (okCount === 0 && snapshot.stats.total === 0 && !retainedSuccess) {
+    throw new Error('No successful feed check or previous report data to publish.');
   }
 
   await writeJsonAtomic(options.output, snapshot);

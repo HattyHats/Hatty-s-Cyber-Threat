@@ -7,11 +7,102 @@
 
 import { SOURCES, normalizeSourceItems, canonicalReportUrl, parseReportedAt, omitMarkedAiReport, isIncidentReport } from './feeds.mjs';
 import { translationService } from './translate.mjs';
-import { matchLocation } from './locations.mjs';
+import { normalizeReportLocation } from './locations.mjs';
 import { reportContentFingerprint } from './report-revisions.mjs';
 
 export const MAX_STORED_INCIDENTS = 700;
 export const MAX_FEED_BYTES = 3_000_000;
+const FULL_RECHECK_MS = 6 * 60 * 60_000;
+const TRANSLATION_RECHECK_MS = 30 * 60_000;
+const MAX_FAILURE_BACKOFF_MS = 30 * 60_000;
+export const MAX_RETRY_AFTER_MS = 365 * 24 * 60 * 60_000;
+
+function safeHttpEtag(value) {
+  return typeof value === 'string' && value.length <= 256 && /^(?:W\/)?"[\x21\x23-\x7e]*"$/.test(value) ? value : null;
+}
+
+function safeLastModified(value, nowMs) {
+  if (typeof value !== 'string' || value.length > 80 || !/GMT$/i.test(value.trim())) return null;
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms) || ms < Date.UTC(2000,0,1) || ms > nowMs + 60_000) return null;
+  return new Date(ms).toUTCString();
+}
+
+function safeTimestamp(value, maxMs) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(value)) return null;
+  const ms=Date.parse(value);
+  if (!Number.isFinite(ms) || ms < Date.UTC(2000,0,1) || ms > maxMs || new Date(ms).toISOString().slice(0,19)!==value.slice(0,19)) return null;
+  return new Date(ms).toISOString();
+}
+
+/** Honor seconds or HTTP-date Retry-After, including longer publisher cooling
+ * periods. Only an extreme >1-year deadline is capped for resource safety. */
+export function parseRetryAfter(value, nowMs=Date.now()) {
+  if (typeof value !== 'string' || !value.trim() || value.length>100) return 0;
+  const raw=value.trim();
+  let ms;
+  if (/^\d+$/.test(raw)) {
+    const seconds=Number(raw);
+    ms=Number.isFinite(seconds)?Math.min(MAX_RETRY_AFTER_MS,seconds*1000):MAX_RETRY_AFTER_MS;
+  } else {
+    // Reject numeric garbage interpreted by permissive Date.parse.
+    if (!/[a-z]{3}/i.test(raw)) return 0;
+    ms=Date.parse(raw)-nowMs;
+  }
+  return Number.isFinite(ms) ? Math.max(0,Math.min(MAX_RETRY_AFTER_MS,ms)) : 0;
+}
+
+function intervalFor(source) {
+  const ms=Number(source?.intervalMs);
+  return Number.isFinite(ms)&&ms>0 ? ms : 60_000;
+}
+
+/** A failure never retries faster than the publisher's normal cadence. */
+export function sourceFailureDelay(source, failureCount, requestedMs=0) {
+  const interval=intervalFor(source);
+  const count=Math.max(1,Math.min(12,Number(failureCount)||1));
+  return Math.max(interval,Math.min(MAX_FAILURE_BACKOFF_MS,interval*2**(count-1)),
+    Number.isFinite(requestedMs)?Math.max(0,Math.min(MAX_RETRY_AFTER_MS,requestedMs)):0);
+}
+
+export function sourceDueDelay(source, state, nowMs=Date.now(), {respectInterval=true}={}) {
+  const attempt=Date.parse(state?.lastAttemptAt || state?.lastSuccessAt || state?.lastErrorAt || '');
+  const retryAt=Date.parse(state?.retryNotBeforeAt || '');
+  const publisherAt=Date.parse(state?.publisherRetryAfterAt || '');
+  const normalDue=respectInterval && Number.isFinite(attempt) && attempt<=nowMs+60_000 ? attempt+intervalFor(source) : 0;
+  const fallbackFailureDue=Number.isFinite(attempt) && attempt<=nowMs+60_000 && (state?.failureCount||0)>0
+    ? attempt+sourceFailureDelay(source,state.failureCount) : 0;
+  return Math.max(0,normalDue-nowMs,fallbackFailureDue-nowMs,
+    Number.isFinite(retryAt)?retryAt-nowMs:0,Number.isFinite(publisherAt)?publisherAt-nowMs:0);
+}
+
+/** Delay used by the collector timer after an actual check or a deferred one. */
+export function sourcePollDelay(source,state,result,nowMs=Date.now()) {
+  const due=sourceDueDelay(source,state,nowMs);
+  if (result?.deferred) return Math.max(due,result.retryAfterMs||0);
+  if (result?.ok) return Math.max(intervalFor(source),due);
+  return Math.max(due,sourceFailureDelay(source,state?.failureCount||1,result?.retryAfterMs||0));
+}
+
+// Positive-only jitter keeps requests distributed without violating a minimum
+// cadence or Retry-After. Node timers cannot represent >~24 days; a chunk wakes
+// and re-checks the persisted deadline without contacting the publisher.
+export function sourceTimerDelay(delayMs, random=Math.random) {
+  const duration=Number.isFinite(delayMs)?Math.max(0,delayMs):60_000;
+  const jitter=1+Math.max(0,Math.min(1,Number(random())||0))*0.08;
+  return Math.min(2_147_000_000,Math.max(10_000,Math.ceil(duration*jitter)));
+}
+
+function restoreHttpCache(raw,source,state,nowMs) {
+  if (!raw || typeof raw!=='object' || raw.url!==source.url) return null;
+  const payloadAt=safeTimestamp(raw.validatedAt,nowMs+60_000);
+  const previousSuccess=Date.parse(state.lastSuccessAt || '');
+  if (!payloadAt || !Number.isFinite(previousSuccess) || Date.parse(payloadAt)>previousSuccess+60_000) return null;
+  const etag=safeHttpEtag(raw.etag);
+  const lastModified=safeLastModified(raw.lastModified,nowMs);
+  return etag||lastModified ? {url:source.url,etag,lastModified,validatedAt:payloadAt} : null;
+}
+
 
 export function createSourceState(source) {
   return {
@@ -28,7 +119,12 @@ export function createSourceState(source) {
     itemCount: 0,
     accepted: 0,
     intervalMs: source.intervalMs,
-    failureCount: 0
+    failureCount: 0,
+    lastHttpStatus: null,
+    lastPayloadAt: null,
+    httpCache: null,
+    retryNotBeforeAt: null,
+    publisherRetryAfterAt: null
   };
 }
 
@@ -36,19 +132,29 @@ function stringOrNull(value) {
   return typeof value === 'string' && value ? value : null;
 }
 
-function restoreSourceState(previous, source) {
+function restoreSourceState(previous, source, nowMs) {
   const state = createSourceState(source);
   if (!previous || typeof previous !== 'object') return state;
 
   const knownStatuses = new Set(['online', 'degraded', 'offline', 'connecting']);
   if (knownStatuses.has(previous.status)) state.status = previous.status;
-  state.lastSuccessAt = stringOrNull(previous.lastSuccessAt);
-  state.lastAttemptAt = stringOrNull(previous.lastAttemptAt) || [state.lastSuccessAt, stringOrNull(previous.lastErrorAt)].filter(Boolean).sort().pop() || null;
+  state.lastSuccessAt = safeTimestamp(previous.lastSuccessAt,nowMs+60_000);
+  state.lastErrorAt = safeTimestamp(previous.lastErrorAt,nowMs+60_000);
+  state.lastAttemptAt = safeTimestamp(previous.lastAttemptAt,nowMs+60_000) ||
+    [state.lastSuccessAt,state.lastErrorAt].filter(Boolean).sort().pop() || null;
   state.lastError = stringOrNull(previous.lastError);
-  state.lastErrorAt = stringOrNull(previous.lastErrorAt);
+  if (state.status==='online'&&!state.lastSuccessAt) state.status='connecting';
   if (Number.isFinite(previous.itemCount)) state.itemCount = previous.itemCount;
   if (Number.isFinite(previous.accepted)) state.accepted = previous.accepted;
-  if (Number.isInteger(previous.failureCount) && previous.failureCount >= 0) state.failureCount = previous.failureCount;
+  if (Number.isInteger(previous.failureCount) && previous.failureCount >= 0) state.failureCount = Math.min(12,previous.failureCount);
+  state.lastHttpStatus = Number.isInteger(previous.lastHttpStatus) && previous.lastHttpStatus>=100 && previous.lastHttpStatus<=599 ? previous.lastHttpStatus : null;
+  state.lastPayloadAt=safeTimestamp(previous.lastPayloadAt,nowMs+60_000);
+  state.httpCache=restoreHttpCache(previous.httpCache,source,state,nowMs);
+  if (state.httpCache) state.lastPayloadAt=state.httpCache.validatedAt;
+  if (state.failureCount>0 || ['degraded','offline'].includes(state.status)) {
+    state.retryNotBeforeAt=safeTimestamp(previous.retryNotBeforeAt,nowMs+MAX_RETRY_AFTER_MS+60_000);
+    state.publisherRetryAfterAt=safeTimestamp(previous.publisherRetryAfterAt,nowMs+MAX_RETRY_AFTER_MS+60_000);
+  }
   return state;
 }
 
@@ -60,7 +166,7 @@ async function readTextWithLimit(response, maxBytes) {
 
   if (!response.body || typeof response.body.getReader !== 'function') {
     const text = await response.text();
-    if (text.length > maxBytes) throw new Error('Feed response is too large');
+    if (Buffer.byteLength(text) > maxBytes) throw new Error('Feed response is too large');
     return text;
   }
 
@@ -100,35 +206,62 @@ async function readTextWithLimit(response, maxBytes) {
   return new TextDecoder().decode(merged);
 }
 
-async function fetchSourceXml(source, fetchImpl, maxBytes = MAX_FEED_BYTES) {
+async function fetchSourceXml(source, fetchImpl, { cache=null, now=()=>Date.now(), maxBytes=MAX_FEED_BYTES }={}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), source.timeoutMs);
+  const headers={
+    'User-Agent': 'ThreatSphere/2.6 (reported-incident tracker)',
+    Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*'
+  };
+  if (cache?.etag) headers['If-None-Match']=cache.etag;
+  if (cache?.lastModified) headers['If-Modified-Since']=cache.lastModified;
+  const conditionalSent=Boolean(headers['If-None-Match'] || headers['If-Modified-Since']);
 
   try {
     const response = await fetchImpl(source.url, {
       redirect: 'follow',
+      credentials:'omit',
+      cache:'no-cache',
       signal: controller.signal,
-      headers: {
-        'User-Agent': 'ThreatSphere/2.0 (reported-incident tracker)',
-        Accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*'
-      }
+      headers
     });
+    const receivedAt=now();
+    const sameRepresentation=!response.url || response.url===source.url;
+    const etag=safeHttpEtag(response.headers.get('etag'));
+    const lastModified=safeLastModified(response.headers.get('last-modified'),receivedAt);
+    const status=response.status;
 
-    if (!response.ok) {
-      const error = new Error(`HTTP ${response.status}`);
-      error.status = response.status;
-      const retryAfter = response.headers.get('retry-after');
-      if (retryAfter) {
-        const seconds = Number(retryAfter);
-        if (Number.isFinite(seconds)) error.retryAfterMs = Math.min(seconds * 1000, 10 * 60 * 1000);
+    if (status===304) {
+      // A 304 only validates an already parsed representation of this exact
+      // configured feed URL. Never treat unsolicited or redirected 304 as data.
+      if (!conditionalSent || !cache || !sameRepresentation) {
+        const error=new Error('Unexpected 304 without a matching validated feed response');
+        error.status=304;
+        error.clearCache=true;
+        throw error;
       }
+      if (controller.signal.aborted) throw new Error('Feed request timed out');
+      return { status, notModified:true, cache:{...cache,etag:etag||cache.etag,lastModified:lastModified||cache.lastModified} };
+    }
+
+    if (status!==200 || !response.ok) {
+      const error = new Error(`HTTP ${status}`);
+      error.status = status;
+      error.retryAfterMs=parseRetryAfter(response.headers.get('retry-after'),receivedAt);
       throw error;
     }
 
+    if (/text\/html/i.test(response.headers.get('content-type') || '')) {
+      const error=new Error('HTML response, not RSS/Atom XML');error.status=status;throw error;
+    }
     const xml = await readTextWithLimit(response, maxBytes);
-    if (!xml || !xml.trim()) throw new Error('Empty feed response');
-    if (/text\/html/i.test(response.headers.get('content-type') || '')) throw new Error('HTML response, not RSS/Atom XML');
-    return xml;
+    if (controller.signal.aborted) throw new Error('Feed request timed out');
+    if (!xml || !xml.trim()) {const error=new Error('Empty feed response');error.status=status;throw error;}
+    // A changed or redirected feed endpoint must earn a fresh validated body;
+    // don't transfer validators from another resource on future polls.
+    return { status, notModified:false, xml,
+      cache:sameRepresentation && (etag||lastModified)
+        ? {url:source.url,etag,lastModified,validatedAt:new Date(receivedAt).toISOString()} : null };
   } finally {
     clearTimeout(timer);
   }
@@ -175,12 +308,7 @@ function restoreIncident(incident, now) {
   // automatically unless the publisher is polled again.
   const reportedAt = incident.reportDateStatus === 'unknown' ||
     (!incident.reportDateStatus && previousDate && previousDate === incident.firstSeenAt) ? null : previousDate;
-  let location = incident.location || null;
-  if (incident.kind === 'ransomware_claim') {
-    if (!location?.note?.startsWith('Country reported by the source.')) location = null;
-  } else if (!location?.note?.startsWith('Country reported by the source.')) {
-    location = matchLocation(incident.headline || incident.title, `${incident.title || ''} ${incident.summary || ''}`);
-  }
+  const location = normalizeReportLocation(incident);
   const source = SOURCES.find(source => source.id === (incident.sourceId || incident.source?.id));
   return {
     ...incident,
@@ -228,7 +356,7 @@ export class TrackerStore {
     const previousSources = Array.isArray(previousSnapshot?.sources) ? previousSnapshot.sources : [];
     for (const source of sources) {
       const previous = previousSources.find((entry) => entry && entry.id === source.id);
-      this.sourceStates.set(source.id, restoreSourceState(previous, source));
+      this.sourceStates.set(source.id, restoreSourceState(previous, source, this.now().getTime()));
     }
 
     if (previousSnapshot) {
@@ -281,7 +409,10 @@ export class TrackerStore {
       itemCount: state.itemCount,
       accepted: state.accepted,
       intervalMs: state.intervalMs,
-      failureCount: state.failureCount
+      failureCount: state.failureCount,
+      lastHttpStatus:state.lastHttpStatus,lastPayloadAt:state.lastPayloadAt,
+      httpCache:state.httpCache ? {...state.httpCache} : null,
+      retryNotBeforeAt:state.retryNotBeforeAt,publisherRetryAfterAt:state.publisherRetryAfterAt
     }));
   }
 
@@ -311,10 +442,36 @@ export class TrackerStore {
     const state = this.sourceStates.get(source.id);
     const now = options.now instanceof Date ? options.now : this.now();
 
+    const nowMs=now.getTime();
+    const observedNow=()=>options.now instanceof Date?nowMs:Math.max(nowMs,this.now().getTime());
+    const dueDelay=sourceDueDelay(source,state,nowMs,{respectInterval:options.respectSchedule===true});
+    if (dueDelay>0) {
+      return {ok:false,deferred:true,added:[],refreshed:[],stats:null,translation:null,
+        error:state.lastError || 'Source check not yet due',retryAfterMs:dueDelay};
+    }
+
     state.lastAttemptAt = now.toISOString();
+    state.lastHttpStatus=null;
     try {
-      const xml = await fetchSourceXml(source, this.fetchImpl);
-      const { incidents: incoming, stats } = normalizeSourceItems(source, xml, now);
+      const lastPayloadMs=Date.parse(state.lastPayloadAt || '');
+      const needsTranslationRetry=[...this.incidents.values()].some(incident=>
+        (incident.sourceId||incident.source?.id)===source.id &&
+        ['failed','partial'].includes(incident.translation?.status));
+      const fullInterval=needsTranslationRetry?TRANSLATION_RECHECK_MS:FULL_RECHECK_MS;
+      const allowConditional=Number.isFinite(lastPayloadMs)&&nowMs-lastPayloadMs<fullInterval;
+      const response=await fetchSourceXml(source,this.fetchImpl,{cache:allowConditional?state.httpCache:null,now:observedNow});
+      state.lastHttpStatus=response.status;
+      if (response.notModified) {
+        state.httpCache=response.cache;
+        state.status='online';
+        state.lastSuccessAt=new Date(observedNow()).toISOString();
+        state.lastError=null;state.lastErrorAt=null;state.failureCount=0;
+        state.retryNotBeforeAt=null;state.publisherRetryAfterAt=null;
+        return {ok:true,notModified:true,added:[],refreshed:[],
+          stats:{totalItems:state.itemCount,accepted:state.accepted},translation:null};
+      }
+      const receivedAt = new Date(observedNow());
+      const { incidents: incoming, stats } = normalizeSourceItems(source, response.xml, receivedAt);
 
       const candidates = [];
       const seen = new Set();
@@ -362,13 +519,11 @@ export class TrackerStore {
       const added = [];
       const refreshed = [];
       for (const { incident, key, existing, changed } of candidates) {
-        // Claim feed country codes are explicit source labels only. A translated
-        // company description naming its offices does not establish a victim location.
-        if (incident.kind === 'ransomware_claim' && !incident.location?.note?.startsWith('Country reported by the source.')) {
-          incident.location = null;
-          incident.country = null;
-          incident.countryCode = null;
-        }
+        // Canonicalize after translation as well as on archive restoration:
+        // source-country evidence or conservative retained text only.
+        incident.location=normalizeReportLocation(incident);
+        incident.country=incident.location?.country || null;
+        incident.countryCode=incident.location?.countryCode || null;
         const incomingFailed = incident.translation?.status === 'failed' || incident.translation?.status === 'partial';
         if (!existing) {
           this.incidents.set(incident.id, incident);
@@ -381,7 +536,7 @@ export class TrackerStore {
           // nothing visible changed. Do not fabricate a report correction
           // merely because a poll completed or updatedAt would differ.
           if (reportContentFingerprint(existing) === reportContentFingerprint(incident)) continue;
-          incident.updatedAt = now.toISOString();
+          incident.updatedAt = receivedAt.toISOString();
           this.incidents.set(incident.id, incident);
           refreshed.push(incident);
         }
@@ -389,7 +544,10 @@ export class TrackerStore {
 
       this.pruneStore();
       state.status = 'online';
-      state.lastSuccessAt = now.toISOString();
+      state.lastSuccessAt = new Date(observedNow()).toISOString();
+      state.lastPayloadAt=receivedAt.toISOString();
+      state.httpCache=response.cache ? {...response.cache,validatedAt:state.lastPayloadAt} : null;
+      state.retryNotBeforeAt=null;state.publisherRetryAfterAt=null;
       state.lastError = null;
       state.lastErrorAt = null;
       state.itemCount = stats.totalItems;
@@ -398,10 +556,17 @@ export class TrackerStore {
 
       return { ok: true, added, refreshed, stats, translation };
     } catch (error) {
-      state.failureCount += 1;
+      const failedAt=observedNow();
+      state.failureCount=Math.min(12,state.failureCount+1);
       state.status = state.lastSuccessAt ? 'degraded' : 'offline';
+      if (error?.clearCache) state.httpCache=null;
+      if (Number.isInteger(error?.status)) state.lastHttpStatus=error.status;
       state.lastError = error?.name === 'AbortError' ? 'Request timed out' : String(error?.message || error);
-      state.lastErrorAt = now.toISOString();
+      state.lastErrorAt = new Date(failedAt).toISOString();
+      const requested=error?.retryAfterMs || 0;
+      const delay=sourceFailureDelay(source,state.failureCount,requested);
+      state.publisherRetryAfterAt=requested>0?new Date(failedAt+requested).toISOString():null;
+      state.retryNotBeforeAt=new Date(failedAt+delay).toISOString();
       return {
         ok: false,
         added: [],
@@ -409,14 +574,15 @@ export class TrackerStore {
         stats: null,
         translation: null,
         error: state.lastError,
-        retryAfterMs: error?.retryAfterMs || 0
+        retryAfterMs: delay
       };
     }
   }
 
   async pollAll(options = {}) {
-    const now = options.now instanceof Date ? options.now : this.now();
-    return Promise.all(this.sources.map((source) => this.pollSource(source, { now })));
+    return Promise.all(this.sources.map(source=>this.pollSource(source,{
+      ...(options.now instanceof Date?{now:options.now}:{}),respectSchedule:options.respectSchedule!==false
+    })));
   }
 
   getSnapshot({ loading = false } = {}) {

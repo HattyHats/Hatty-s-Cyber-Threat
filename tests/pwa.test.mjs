@@ -31,7 +31,7 @@ test('Installable app manifest resolves at both deployment scopes with correctly
   assert.match(html, /rel="manifest" href="\.\/manifest\.webmanifest"/);
   assert.match(html, /rel="icon"[^>]+threatsphere\.svg/);
   assert.match(html, /id="install-app"/);
-  assert.match(html, /src="\.\/src\/install-app\.js\?v=25"/);
+  assert.match(html, /src="\.\/src\/install-app\.js\?v=26"/);
   const workflow = (await fromRoot('.github/workflows/update-site.yml')).toString();
   assert.match(workflow, /cp index\.html manifest\.webmanifest sw\.js _site\//);
   assert.match(workflow, /cp -R css src assets _site\//);

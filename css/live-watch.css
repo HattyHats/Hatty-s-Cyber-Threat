@@ -1,0 +1,45 @@
+.live-watch-panel {
+  flex: 0 0 auto;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-muted, #154052);
+  background: linear-gradient(100deg, #00eaff0b, transparent);
+  font-family: var(--font-mono);
+}
+.live-watch-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.live-watch-toggle {
+  color: #a9c9d6; background: #0b1927; border: 1px solid #305467;
+  border-radius: 4px; min-height: 32px; padding: 4px 8px; font: 700 10px var(--font-mono); cursor: pointer;
+}
+.live-watch-toggle span { margin-left: 4px; color: #b6cbd6; }
+.live-watch-toggle.enabled { border-color: #38f3c0; color: #80ffe1; background: #0c332f; }
+.live-watch-toggle.enabled span { color: #38f3c0; }
+.live-watch-cadence, .live-watch-note { font-size: 10px; color: #a8bfcb; line-height: 1.45; }
+.live-watch-note { margin: 5px 0; }
+.live-arrival-status { font-size: 10px; line-height: 1.4; color: #acecd9; overflow-wrap: anywhere; }
+.live-arrival-open { appearance: none; background: transparent; color: #7fefff; border: 0; padding: 4px 0; text-align: left; font: 600 10px var(--font-mono); cursor: pointer; }
+.live-arrival-open[hidden] { display: none; }
+.live-watch-toggle:focus-visible, .live-arrival-open:focus-visible { outline: 2px solid #9effff; outline-offset: 2px; }
+@media (max-width: 768px) {
+  .live-watch-panel { padding: 5px 8px; }
+  .live-watch-note { font-size: 9px; margin: 2px 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .live-toast { transition: none; }
+}
+/* Small phones need a useful reading surface even with the new controls. The
+   compact collapsed feed still leaves the globe unobstructed by default. */
+@media (max-width: 768px) and (max-height: 650px) {
+  .telemetry-panel.mobile-feed-open {
+    max-height: min(68%, calc(100% - 74px - var(--hud-footer-height,60px)));
+    min-height: 0;
+  }
+  .live-watch-note { display: none; }
+  .live-watch-toggle { min-height: 30px; }
+}
+@media (max-height: 500px) {
+  .telemetry-panel .feed-body { overflow-y: auto; overscroll-behavior: contain; }
+  .telemetry-panel .feed-list { flex: 1 0 100px; min-height: 100px; }
+  .telemetry-panel .panel-header, .telemetry-panel .feed-pagination, .telemetry-panel .feed-coverage { flex-shrink: 0; }
+  .live-watch-panel { padding: 4px 8px; }
+  .live-watch-note { display: none; }
+}

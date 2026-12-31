@@ -7,13 +7,14 @@
  */
 
 import { reportTimestamp } from '../ui/format.js';
+import { normalizeReportLocation } from './shared/locations.js?v=26';
 import { DIRECT_SOURCE, createDirectState, parseDirectXml, normalizeDirectItems, readDirectXml,
-  updateDirectOverlay, directIdentity, mergeDirectArchive } from './DirectReportedFeed.js';
+  updateDirectOverlay, directIdentity, mergeDirectArchive } from './DirectReportedFeed.js?v=26';
 import { resolveCollectorUrl, createCollectorState, readCollectorJson, collectorSnapshotReady,
   collectorSourceCurrent, updateCollectorOverlay, removeCollectorOverlayRecords, rememberCollectorKeys, identifyCollectorNewReports,
-  mergeCollectorArchive, COLLECTOR_INTERVAL_MS, COLLECTOR_TIMEOUT_MS, COLLECTOR_MAX_RETRY_MS
-} from './RemoteCollector.js?v=25';
-import { collectorSyncUrl, prepareCollectorResponse, CollectorRevisionError } from './CollectorSync.js?v=25';
+  mergeCollectorArchive, COLLECTOR_INTERVAL_MS, LIVE_WATCH_INTERVAL_MS, COLLECTOR_TIMEOUT_MS, COLLECTOR_MAX_RETRY_MS
+} from './RemoteCollector.js?v=26';
+import { collectorSyncUrl, prepareCollectorResponse, CollectorRevisionError } from './CollectorSync.js?v=26';
 
 const CLOCK_SKEW_MS = 60_000;
 const SOURCE_STATES = new Set(['online', 'degraded', 'offline', 'connecting']);
@@ -35,13 +36,6 @@ function isoTimestamp(value) {
   const timestamp = reportTimestamp(value);
   return timestamp !== null && timestamp >= Date.UTC(2000, 0, 1)
     ? new Date(timestamp).toISOString() : null;
-}
-
-function validLocation(value) {
-  return isRecord(value) &&
-    typeof value.lat === 'number' && Number.isFinite(value.lat) && Math.abs(value.lat) <= 90 &&
-    typeof value.lon === 'number' && Number.isFinite(value.lon) && Math.abs(value.lon) <= 180 &&
-    (typeof value.country === 'string' && value.country.trim() || typeof value.place === 'string' && value.place.trim());
 }
 
 /** Validate top-level data and normalize uncertain/invalid record timestamps.
@@ -82,14 +76,14 @@ export function validateSnapshot(payload, now = Date.now()) {
       throw new Error('Invalid or duplicate incident record');
     }
     incidentIds.add(incident.id);
-    const location = validLocation(incident.location) ? incident.location : null;
+    const location = normalizeReportLocation(incident);
     return {
       ...incident,
       reportedAt: isoTimestamp(incident.reportedAt),
       firstSeenAt: isoTimestamp(incident.firstSeenAt),
       location,
-      country: location ? incident.country || location.country : null,
-      countryCode: location ? incident.countryCode || location.countryCode : null,
+      country: location?.country || null,
+      countryCode: location?.countryCode || null,
       source: isRecord(incident.source) ? incident.source : null,
       verification: incident.kind === 'ransomware_claim' || incident.verification?.status === 'unverified-claim'
         ? { ...(isRecord(incident.verification) ? incident.verification : {}), status: 'unverified-claim', label: 'UNVERIFIED CLAIM' }
@@ -151,6 +145,12 @@ export class ReportedIncidentsAdapter {
     this.collectorTimer = null;
     this.collectorController = null;
     this.collectorNextAt = 0;
+    // Live Watch is explicitly selected for the current visitor session only.
+    // Unknown/legacy/pending collectors use the normal cadence until a
+    // revision-aware baseline is known, and errors keep the normal backoff.
+    this.collectorLiveWatch = false;
+    this.collectorSyncMode = null;
+    this.collectorLastBoundaryAt = null;
     this.collectorFailures = 0;
     this.collectorHasLoaded = false;
     this.collectorLatest = null;
@@ -230,6 +230,7 @@ export class ReportedIncidentsAdapter {
     this._cancelWork();
     this._cancelDirect();
     this._cancelCollector();
+    this._emitCollector();
     if (this.visibilityHandler && typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.visibilityHandler);
       this.visibilityHandler = null;
@@ -243,10 +244,12 @@ export class ReportedIncidentsAdapter {
       this._cancelWork();
       this._cancelDirect();
       this._cancelCollector();
+      this._emitCollector();
       return;
     }
     this._refresh();
     this._resumeDirect();
+    this._emitCollector();
     this._resumeCollector();
   }
 
@@ -377,7 +380,45 @@ export class ReportedIncidentsAdapter {
     }
   }
 
+  _collectorDelay() {
+    if (this.collectorFailures) {
+      return Math.min(COLLECTOR_MAX_RETRY_MS,COLLECTOR_INTERVAL_MS * (2 ** (this.collectorFailures - 1)));
+    }
+    return this.collectorLiveWatch && this.collectorSyncMode === 'incremental' &&
+      this.collectorRevision && this.collectorState.ready
+      ? LIVE_WATCH_INTERVAL_MS : COLLECTOR_INTERVAL_MS;
+  }
+
+  /** Change only the visitor-side collector cadence. Does not change the
+   * publisher/collector upstream schedule or the independent archive polling.
+   * Selecting Watch while cold/legacy/offline keeps the normal rate. */
+  setLiveWatch(enabled) {
+    const selected = enabled === true && Boolean(this.collectorUrl);
+    if (selected === this.collectorLiveWatch) return selected;
+    this.collectorLiveWatch = selected;
+    // Never restart an in-flight request. If idle, recalculate the due time
+    // against the last actual attempt/completion, not the toggle click.
+    // The same rate gate also prevents rapid hiding/showing or toggling from
+    // producing duplicate requests.
+    if (!this.collectorController && this.collectorLastBoundaryAt !== null) {
+      this.collectorNextAt = this.collectorLastBoundaryAt + this._collectorDelay();
+    }
+    this._emitCollector();
+    if (!this.collectorController) this._resumeCollector();
+    return selected;
+  }
+
   _emitCollector() {
+    const delay = this._collectorDelay();
+    const paused = Boolean(this.collectorUrl && this._isHidden());
+    const checking = Boolean(this.collectorController);
+    this.collectorState = {...this.collectorState,
+      liveWatch:this.collectorLiveWatch,
+      watchActive:Boolean(this.isRunning && !paused && delay === LIVE_WATCH_INTERVAL_MS),
+      intervalMs:delay,syncMode:this.collectorSyncMode,paused,checking,
+      nextCheckAt:this.collectorUrl && this.isRunning && !paused && !checking && this.collectorNextAt > 0
+        ? new Date(this.collectorNextAt).toISOString() : null
+    };
     this._emit('collector',{...this.collectorState,sources:[...this.collectorState.sources]});
   }
 
@@ -386,6 +427,9 @@ export class ReportedIncidentsAdapter {
     this.collectorTimer = null;
     const controller = this.collectorController;
     this.collectorController = null;
+    if (controller && this.collectorLastBoundaryAt !== null) {
+      this.collectorNextAt = this.collectorLastBoundaryAt + this._collectorDelay();
+    }
     controller?.abort();
   }
 
@@ -416,7 +460,8 @@ export class ReportedIncidentsAdapter {
     this.collectorController = controller;
     const timeout = setTimeout(()=>controller.abort(),this.collectorTimeoutMs);
     // Avoid a tab repeatedly waking the collector via visibility toggling.
-    this.collectorNextAt = attempt + COLLECTOR_INTERVAL_MS;
+    this.collectorLastBoundaryAt = attempt;
+    this.collectorNextAt = attempt + this._collectorDelay();
     this.collectorState = {...this.collectorState,lastAttemptAt:new Date(attempt).toISOString()};
     this._emitCollector();
     try {
@@ -441,6 +486,7 @@ export class ReportedIncidentsAdapter {
         const legitimatePending = typeof meta?.ready === 'boolean' && typeof meta?.bootstrapComplete === 'boolean' &&
           (sync.mode === 'pending' || !meta.ready || !meta.bootstrapComplete || meta.lastCollectionAt === null || payload.loading);
         if (legitimatePending) {
+          this.collectorSyncMode = sync.mode === 'legacy' ? 'legacy' : 'incremental';
           this.collectorState = {...this.collectorState,
             status:this.collectorHasLoaded?'degraded':'connecting',active:false,ready:false,
             seedStatus:typeof meta.seedStatus === 'string' ? meta.seedStatus : this.collectorState.seedStatus,
@@ -460,7 +506,8 @@ export class ReportedIncidentsAdapter {
       const previousSuccess = this.collectorState.lastSuccessAt;
       const newcomers = identifyCollectorNewReports(sync.upserts,{
         known:this.collectorKnown,archive:this.latestArchive,directOverlay:this.directOverlay,
-        collectorOverlay:this.collectorOverlay,previousSuccessAt:previousSuccess,now,hasLoaded:this.collectorHasLoaded
+        collectorOverlay:this.collectorOverlay,previousSuccessAt:previousSuccess,
+        previousCollector:this.collectorLatest,currentCollector:payload,mode:sync.mode,now,hasLoaded:this.collectorHasLoaded
       });
       const oldFingerprint = JSON.stringify([this.collectorLatest?.generatedAt,this.collectorLatest?.sources,
         this.collectorLatest?.sensorSummary,this.collectorLatest?.defensiveAlerts]);
@@ -481,6 +528,7 @@ export class ReportedIncidentsAdapter {
       // revision and readiness checks (and the overlay update) succeeded.
       this.collectorLatest = payload;
       this.collectorRevision = sync.revision;
+      this.collectorSyncMode = sync.mode === 'legacy' ? 'legacy' : 'incremental';
       this.collectorEpoch = sync.epoch;
       this.collectorHasLoaded = true;
       this.collectorFailures = 0;
@@ -514,11 +562,11 @@ export class ReportedIncidentsAdapter {
       clearTimeout(timeout);
       if (this.collectorController === controller) {
         this.collectorController = null;
-        const delay = this.collectorFailures
-          ? Math.min(COLLECTOR_MAX_RETRY_MS,COLLECTOR_INTERVAL_MS * (2 ** (this.collectorFailures - 1)))
-          : COLLECTOR_INTERVAL_MS;
-        this.collectorNextAt = this.now() + delay;
+        const delay = this._collectorDelay();
+        this.collectorLastBoundaryAt = this.now();
+        this.collectorNextAt = this.collectorLastBoundaryAt + delay;
         this._scheduleCollector(delay);
+        this._emitCollector();
       }
     }
   }

@@ -26,7 +26,8 @@
   <link rel="stylesheet" href="./css/intelligence.css">
   <link rel="stylesheet" href="./css/sensor-activity.css">
   <link rel="stylesheet" href="./css/defensive-alerts.css">
-  <link rel="stylesheet" href="./css/install-app.css?v=25">
+  <link rel="stylesheet" href="./css/install-app.css?v=26">
+  <link rel="stylesheet" href="./css/live-watch.css?v=26">
 
   <!-- Import Map for Three.js -->
   <script type="importmap">
@@ -182,6 +183,15 @@
       </div>
 
       <div id="feed-body" class="feed-body">
+      <section class="live-watch-panel" aria-label="Report update controls">
+        <div class="live-watch-row">
+          <button id="live-watch-toggle" class="live-watch-toggle" type="button" aria-pressed="false" title="Check the hosted collector every 15 seconds when ready and visible. This is not hack detection; publishers control reporting times.">LIVE WATCH <span id="live-watch-value">OFF</span></button>
+          <span id="live-watch-cadence" class="live-watch-cadence">Every 60s</span>
+        </div>
+        <p class="live-watch-note">Faster delivery of public reports, not incident detection. Source publishing times vary.</p>
+        <div id="live-arrival-status" class="live-arrival-status" role="status">Waiting for new public reports…</div>
+        <button id="live-arrival-open" type="button" class="live-arrival-open" hidden>Open latest received report →</button>
+      </section>
       <div class="feed-search-box">
         <span class="search-icon">🔍</span>
         <input
@@ -226,7 +236,7 @@
         <section id="intel-reports" role="tabpanel" aria-labelledby="intel-tab-reports" tabindex="0">
         <p class="intel-note" id="intel-collector-status" hidden></p>
         <p class="intel-note" id="intel-direct-status">Direct report feed: checking…</p>
-        <p class="obs-explainer">Browse retained public reports and unverified claims. Counts are report records, not unique hacks. Markers show reported locations, never attack origins.</p>
+        <p class="obs-explainer">Browse retained public reports and unverified claims. Counts are report records, not unique hacks. Markers are representative land points in reported affected countries, never exact victim sites or attack origins. Reports without supported locations stay in the feed.</p>
         <div class="obs-filters">
           <label>Reported time<select id="obs-window">
             <option value="all">All retained dates</option><option value="1">Last 24 hours</option>
@@ -315,9 +325,9 @@
     <p id="install-help"></p>
     <form method="dialog"><button type="submit" class="btn-hud">GOT IT</button></form>
   </dialog>
-  <script src="./src/install-app.js?v=25"></script>
+  <script src="./src/install-app.js?v=26"></script>
 
   <!-- MAIN ENTRY MODULE -->
-  <script type="module" src="./src/main.js?v=25"></script>
+  <script type="module" src="./src/main.js?v=26"></script>
 </body>
 </html>

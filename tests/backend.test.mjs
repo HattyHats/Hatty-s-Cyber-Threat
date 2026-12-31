@@ -72,6 +72,8 @@ test('HTML and malformed feed failures preserve last data, record failed health;
   assert.equal(state(store).lastSuccessAt, fixed.toISOString());
   assert.equal(store.getSnapshot().incidents[0].id, before.id);
   body = empty;
+  assert.equal((await store.pollSource(source)).deferred, true);
+  now = new Date(now.getTime() + source.intervalMs);
   assert.equal((await store.pollSource(source)).ok, true);
   assert.equal(state(store).status,'online');
   assert.equal(state(store).accepted,0);

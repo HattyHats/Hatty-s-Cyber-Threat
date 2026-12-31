@@ -1,6 +1,6 @@
 # ThreatSphere 3D — Reported Cyber Incident Tracker
 
-ThreatSphere 3D is an interactive, browser-based globe for exploring **publicly reported cyber incidents**. Select a location or a report to read what its source published, compare related coverage, and inspect source links and timestamps. No simulated attacks are generated. Version 2.5 retains the 18 public reporting feeds, adds a bandwidth-efficient collector refresh, and makes ThreatSphere installable as a standalone web app. The direct publisher checks and independent Activity and Alerts views remain available.
+ThreatSphere 3D is an interactive, browser-based globe for exploring **publicly reported cyber incidents**. Select a location or a report to read what its source published, compare related coverage, and inspect source links and timestamps. No simulated attacks are generated. Version 2.6 builds on the 18 public reporting feeds, bandwidth-efficient collector refresh and installable web app with optional Live Watch, grouped new-report notifications, and representative land anchors. The direct publisher checks and independent Activity and Alerts views remain available.
 
 **[Open ThreatSphere 3D](https://hattyhats.github.io/Hatty-s-Cyber-Threat/)**
 
@@ -9,7 +9,7 @@ ThreatSphere 3D is an interactive, browser-based globe for exploring **publicly 
 - **Public report** means a publisher or public monitor reported the incident. It is not independent verification by ThreatSphere.
 - **Unverified ransomware claim** means a public ransomware-claim monitor mirrored an alleged victim listing. Such a claim does not establish that an attack happened or that information was stolen.
 - **Reported at** is the date and time supplied by the source, when usable. Missing or invalid publication times stay unknown; **first seen** is when the tracker first collected the record. Neither is necessarily the incident's start time.
-- Globe markers represent approximate affected locations found in source country metadata or inferred conservatively from report wording. Country and region markers use country centroids—not infrastructure locations, precise addresses, or attacker origins. Reports without usable location evidence remain in the feed.
+- Globe markers represent approximate affected locations found in source country metadata or inferred conservatively from report wording. Map markers use representative land points in supported affected countries, not a city, infrastructure location, precise address or attacker origin. Place names are source context only. Reports without usable location evidence remain in the feed.
 - Each record is a report, not a unique incident or a complete census of attacks. Different publishers may cover the same event, and related reports do not automatically prove each other's claims. The dashboard summarizes the retained archive, not worldwide attack volume.
 - The published archive retains the 700 most recent report records. Supported browser-direct report entries are additionally available during the visitor’s session; they are not written back to the published archive. Search and filters operate on the available records. Report time filters and trends exclude unknown publication dates.
 - Machine translation, when available, is labeled; original wording remains available. Translation and location inference may be incomplete or wrong. Read the linked source for context.
@@ -124,7 +124,7 @@ The visitor-facing archive and browser-direct publisher feed remain independent
 when the collector is starting, unavailable or delayed. The collector supports an
 optional versioned incremental sync protocol on the existing snapshot endpoint.
 After a full initial inventory, a visible browser checks for new or corrected reports,
-explicit removals and current source status approximately once per minute. An unchanged
+explicit removals and current source status approximately once per minute by default. Optional Live Watch checks the incremental collector every 15 seconds while visible, once the collector is ready; the upstream source schedule and publication times still apply. Hidden tabs pause collection checks. An unchanged
 inventory returns metadata instead of all report records; older or restarted collectors
 can fall back to a full snapshot. This reduces repeated data transfers without claiming
 that polling time is incident publication time. Actual bandwidth depends on visit
