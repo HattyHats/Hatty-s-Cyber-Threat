@@ -94,7 +94,7 @@ export const CITIES = [
 
 // Optional hosted report collector. Leave blank until its HTTPS endpoint is
 // verified. GitHub Pages continues to load its own archive regardless.
-export const LIVE_COLLECTOR_URL = '';
+export const LIVE_COLLECTOR_URL = 'https://hatty-s-cyber-threat.onrender.com/data/snapshot.json';
 
 export function configuredCollectorUrl(location = globalThis.location, configured = LIVE_COLLECTOR_URL) {
   if (!location) return '';
