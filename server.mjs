@@ -20,6 +20,7 @@ import { fetchDefensiveAlerts, normalizeDefensiveAlerts } from './server/defensi
 import { fetchSensorSummary } from './server/sensor-summary.mjs';
 import { validateSensorSummary } from './src/data/SensorSummary.js';
 import { loadCollectorSeed, seededPollDelay, publicCors, allowPreflight } from './server/hosted-bootstrap.mjs';
+import { RevisionJournal } from './server/report-revisions.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HOST = process.env.HOST || '127.0.0.1';
@@ -35,6 +36,7 @@ const MIME_TYPES = {
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.txt': 'text/plain; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
@@ -45,6 +47,7 @@ const MIME_TYPES = {
 };
 
 const PUBLIC_ROOTS = new Set(['css', 'src', 'assets']);
+const ROOT_STATIC = new Set(['index.html','sw.js','manifest.webmanifest']);
 const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
@@ -52,6 +55,7 @@ const SECURITY_HEADERS = {
 };
 
 let store = new TrackerStore();
+const revisions = new RevisionJournal();
 const collectorPolled = new Set();
 const publishedSourceStates = new Map(store.sourceStatusList().map(source=>[source.id,source]));
 let seedStatus = 'loading';
@@ -106,6 +110,7 @@ function currentSnapshot() {
 
 async function pollAndLog(source, { silent = false } = {}) {
   const result = await store.pollSource(source);
+  if (result.added.length || result.refreshed.length) revisions.publish(store.sortedIncidents());
   collectorPolled.add(source.id);
   const completedState=store.sourceStatusList().find(state=>state.id===source.id);
   if (completedState) publishedSourceStates.set(source.id,completedState);
@@ -200,6 +205,7 @@ async function initialize() {
   if (result.snapshot) {
     try {
       store=new TrackerStore({previousSnapshot:result.snapshot});
+      revisions.publish(store.sortedIncidents());
       for (const source of store.sourceStatusList()) publishedSourceStates.set(source.id,source);
       archiveGeneratedAt=result.snapshot.generatedAt;
       collectorGeneratedAt=archiveGeneratedAt;
@@ -237,7 +243,7 @@ function sendText(res, statusCode, text) {
 }
 
 function isAllowedStaticPath(pathname) {
-  if (pathname === '/' || pathname === '/index.html') return true;
+  if (pathname === '/' || ROOT_STATIC.has(pathname.slice(1))) return true;
   const clean = pathname.replace(/^\/+/, '');
   if (!clean || clean.includes('..') || clean.includes('\\') || clean.includes('\0')) return false;
   const firstSegment = clean.split('/')[0];
@@ -268,14 +274,14 @@ async function serveStatic(req, res, pathname) {
 
   // Extra guard: static routing must never expose server code or tests.
   const firstSegment = path.relative(__dirname, filePath).split(path.sep)[0];
-  if (firstSegment !== 'index.html' && !PUBLIC_ROOTS.has(firstSegment)) {
+  if (!ROOT_STATIC.has(firstSegment) && !PUBLIC_ROOTS.has(firstSegment)) {
     sendText(res, 404, 'Not found');
     return;
   }
 
   try {
     const actualPath = await realpath(filePath);
-    if (!actualPath.startsWith(rootPrefix) || (path.relative(__dirname,actualPath).split(path.sep)[0] !== 'index.html' && !PUBLIC_ROOTS.has(path.relative(__dirname,actualPath).split(path.sep)[0]))) {
+    if (!actualPath.startsWith(rootPrefix) || (!ROOT_STATIC.has(path.relative(__dirname,actualPath).split(path.sep)[0]) && !PUBLIC_ROOTS.has(path.relative(__dirname,actualPath).split(path.sep)[0]))) {
       sendText(res,404,'Not found'); return;
     }
     const info = await stat(actualPath);
@@ -326,7 +332,14 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url.pathname === '/data/snapshot.json' || url.pathname === '/api/incidents') {
-      sendJson(res, 200, currentSnapshot());
+      const snapshot=currentSnapshot();
+      if (url.searchParams.get('sync')==='1') {
+        const cursors=url.searchParams.getAll('revision');
+        if (cursors.length>1 || (cursors[0]||'').length>128) {
+          sendJson(res,400,{error:'Invalid sync revision'});return;
+        }
+        sendJson(res,200,revisions.response(snapshot,cursors[0]||null));
+      } else sendJson(res,200,snapshot); // unchanged legacy full API
       return;
     }
 
@@ -336,6 +349,7 @@ const server = http.createServer(async (req, res) => {
       const snapshot = currentSnapshot();
       sendJson(res, 200, {
         ok: true,
+        protocol:1,epoch:revisions.epoch,revision:snapshot.collector.ready?revisions.revision:null,
         ready:snapshot.collector.ready,
         loading: snapshot.loading,
         incidents: snapshot.stats.total,

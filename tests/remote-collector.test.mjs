@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import { ReportedIncidentsAdapter } from '../src/telemetry/ReportedFeed.js';
+import { ReportedIncidentsAdapter, validateSnapshot } from '../src/telemetry/ReportedFeed.js';
+import { prepareCollectorResponse, collectorSyncUrl } from '../src/telemetry/CollectorSync.js';
 import {
   resolveCollectorUrl, readCollectorJson, collectorSnapshotReady, collectorSourceCurrent,
   createCollectorState, updateCollectorOverlay, mergeCollectorArchive, COLLECTOR_INTERVAL_MS
@@ -99,7 +100,7 @@ test('static archive is shown before a cold collector finishes; collector pollin
   const adapter=new ReportedIncidentsAdapter({collectorUrl:URL,directEnabled:false,now:()=>time,
     pollIntervalMs:600_000,fetchImpl:async()=>json(archive([report('archive')])),
     collectorFetchImpl:async(url,options)=>{
-      assert.equal(url,URL); collectorOptions=options;
+      assert.equal(url,URL+'?sync=1'); collectorOptions=options;
       if(first) { first=false; return new Promise((resolve,reject)=>{pendingCold=resolve;options.signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true});}); }
       return next instanceof Response ? next : json(next);
     }});
@@ -188,4 +189,181 @@ test('collector never requests an unconfigured service; hidden tabs abort checks
     adapter.stop();
     if(originalDocument===undefined)delete globalThis.document;else globalThis.document=originalDocument;
   }
+});
+
+
+const revision=character=>'r1-'+character.repeat(64);
+const EPOCH='process-epoch-1';
+function synced(mode, t, {rev=revision('a'),base=null,epoch=EPOCH,incidents=[],upserts=[],removedIds=[],meta={}}={}) {
+  const {incidents:unused,...metadata}=hosted([],t,meta);
+  return {protocol:1,mode,revision:rev,baseRevision:base,epoch,...metadata,
+    ...(mode==='full'?{incidents}:mode==='delta'?{upserts,removedIds}:{})};
+}
+
+test('revision client validates affected records atomically; unchanged reuses the accepted inventory and metadata',()=>{
+  const a=report('a'), b=report('b'), c=report('c');
+  const first=prepareCollectorResponse(synced('full',NOW,{incidents:[a,b]}),{now:NOW,validateSnapshot});
+  assert.equal(first.revision,revision('a'));
+  const baseline=first.payload;
+  const context={latest:baseline,revision:first.revision,epoch:EPOCH,now:NOW+60_000,validateSnapshot};
+  assert.equal(collectorSyncUrl(URL,first.revision),URL+'?sync=1&revision='+first.revision);
+  const unchanged=prepareCollectorResponse(synced('unchanged',NOW+60_000,{rev:first.revision,base:first.revision}),context);
+  assert.equal(unchanged.payload.incidents,baseline.incidents,'no reconstruction/normalization of unchanged reports');
+  assert.equal(unchanged.payload.generatedAt,iso(NOW+60_000));
+  const next=prepareCollectorResponse(synced('delta',NOW+60_000,{rev:revision('b'),base:first.revision,
+    upserts:[{...b,title:'Corrected fixture'},c],removedIds:['a'],meta:{stats:{total:2}}}),context);
+  assert.deepEqual(next.payload.incidents.map(i=>i.id),['b','c']);
+  assert.equal(next.payload.incidents[0].title,'Corrected fixture');
+  assert.deepEqual(next.removed.map(i=>i.id),['a']);
+  assert.deepEqual(baseline.incidents.map(i=>i.id),['a','b'],'prior baseline untouched');
+
+  for(const bad of [
+    synced('delta',NOW+60_000,{rev:revision('b'),base:revision('f'),upserts:[c]}),
+    synced('delta',NOW+60_000,{rev:revision('b'),base:first.revision,upserts:[c],removedIds:['unknown']}),
+    synced('delta',NOW+60_000,{rev:revision('b'),base:first.revision,upserts:[a],removedIds:['a']}),
+    synced('delta',NOW+60_000,{rev:revision('b'),base:first.revision,upserts:[c,c]}),
+    synced('delta',NOW+60_000,{rev:revision('b'),base:first.revision,upserts:[{id:'invalid'}]}),
+    synced('delta',NOW+60_000,{rev:revision('b'),base:first.revision,upserts:[c],meta:{stats:{total:100}}}),
+    synced('unchanged',NOW+60_000,{rev:revision('f'),base:first.revision}),
+    synced('unchanged',NOW+60_000,{rev:first.revision,base:first.revision,epoch:'different-epoch'}),
+  ]) assert.throws(()=>prepareCollectorResponse(bad,context));
+  assert.equal(baseline.incidents.length,2);
+});
+
+test('one full baseline, tiny unchanged response and delta updates preserve the archive, dates, IDs, and explicit removals',async()=>{
+  let time=NOW, next;
+  const requests=[], snapshots=[], health=[];
+  const archiveReport=report('archive-shared');
+  const older=report('to-remove');
+  const correction=report('correct-me',NOW-20_000);
+  next=synced('full',NOW,{incidents:[older,correction,archiveReport]});
+  const adapter=new ReportedIncidentsAdapter({collectorUrl:URL,directEnabled:false,now:()=>time,
+    pollIntervalMs:600_000,fetchImpl:async()=>json(archive([archiveReport,report('archive-only')])),
+    collectorFetchImpl:async(url)=>{requests.push(url);return json(next);}});
+  adapter.on('snapshot',p=>snapshots.push(p)).on('collector',s=>health.push(s));
+  try{
+    adapter.isRunning=true;
+    await adapter._refresh();
+    await adapter._refreshCollector();
+    assert.equal(requests[0],URL+'?sync=1');
+    assert.equal(adapter.collectorRevision,revision('a'));
+    assert.equal(snapshots.at(-1).collectorOnly,2);
+    time+=COLLECTOR_INTERVAL_MS;
+    const oldInventory=adapter.collectorLatest.incidents;
+    next=synced('unchanged',time,{rev:revision('a'),base:revision('a')});
+    await adapter._refreshCollector();
+    assert.equal(requests.at(-1),URL+'?sync=1&revision='+revision('a'));
+    assert.equal(adapter.collectorLatest.incidents,oldInventory);
+    assert.equal(health.at(-1).lastSuccessAt,iso(time));
+    assert.equal(health.at(-1).sources[0].lastSuccessAt,source(time).lastSuccessAt);
+    assert.deepEqual(snapshots.at(-1).collectorNewIds,[]);
+    time+=COLLECTOR_INTERVAL_MS;
+    const newer=report('brand-new',time-1000);
+    next=synced('delta',time,{rev:revision('b'),base:revision('a'),removedIds:['to-remove','archive-shared'],
+      upserts:[{...correction,title:'Correction received',firstSeenAt:iso(time)},newer],meta:{stats:{total:2}}});
+    await adapter._refreshCollector();
+    const merged=snapshots.at(-1);
+    assert.equal(adapter.collectorRevision,revision('b'));
+    assert.deepEqual(merged.collectorNewIds,['brand-new']);
+    assert.equal(merged.generatedAt,archive().generatedAt);
+    assert.equal(merged.incidents.find(i=>i.id==='correct-me').firstSeenAt,correction.firstSeenAt);
+    assert.equal(merged.incidents.find(i=>i.id==='correct-me').reportedAt,correction.reportedAt);
+    assert.equal(merged.incidents.find(i=>i.id==='correct-me').title,'Correction received');
+    assert.ok(!merged.incidents.some(i=>i.id==='to-remove'));
+    assert.ok(merged.incidents.some(i=>i.id==='archive-shared'),'collector removal cannot remove independent archive report');
+    assert.ok(merged.incidents.some(i=>i.id==='archive-only'));
+  }finally{adapter.stop();}
+});
+
+test('invalid delta requests full recovery; legitimate pending, outage, and cold restart retain existing reports',async()=>{
+  let time=NOW, next=synced('full',NOW,{incidents:[report('historical'),report('remove-on-reset')]}), fail=false;
+  const requests=[], snapshots=[], health=[];
+  const adapter=new ReportedIncidentsAdapter({collectorUrl:URL,directEnabled:false,now:()=>time,
+    fetchImpl:async()=>{throw Error('fixture archive unavailable');},
+    collectorFetchImpl:async url=>{requests.push(url);if(fail)throw Error('fixture outage');return json(next);}});
+  adapter.on('snapshot',p=>snapshots.push(p)).on('collector',s=>health.push(s));
+  try{
+    adapter.isRunning=true;
+    await adapter._refresh();
+    await adapter._refreshCollector();
+    assert.equal(snapshots.at(-1).generatedAt,null,'collector-only snapshot works when archive unavailable');
+    assert.equal(adapter.collectorOverlay.size,2);
+    const lastGood=adapter.collectorLatest;
+    time=adapter.collectorNextAt;
+    next=synced('delta',time,{rev:revision('b'),base:revision('f'),removedIds:['historical']});
+    await adapter._refreshCollector();
+    assert.equal(adapter.collectorRevision,null,'invalid revision forces next full request');
+    assert.equal(adapter.collectorLatest,lastGood);
+    assert.equal(adapter.collectorOverlay.size,2);
+    time=adapter.collectorNextAt;
+    next=synced('full',time,{rev:revision('b'),incidents:[report('historical')]});
+    await adapter._refreshCollector();
+    assert.equal(requests.at(-1),URL+'?sync=1');
+    assert.equal(adapter.collectorOverlay.size,1,'same epoch full reset explicitly reconciles absent inventory');
+    time=adapter.collectorNextAt;
+    next=synced('pending',time,{rev:null,base:null,epoch:'process-epoch-2',meta:{
+      collector:{ready:false,bootstrapComplete:false,lastCollectionAt:null,seedStatus:'archive-seed'}
+    }});
+    await adapter._refreshCollector();
+    assert.equal(adapter.collectorRevision,revision('b'));
+    assert.equal(adapter.collectorEpoch,EPOCH);
+    assert.equal(adapter.collectorOverlay.size,1);
+    assert.equal(health.at(-1).status,'degraded');
+    time=adapter.collectorNextAt;
+    fail=true;
+    await adapter._refreshCollector();
+    assert.equal(adapter.collectorRevision,revision('b'),'ordinary network outage retains efficient cursor');
+    fail=false;time=adapter.collectorNextAt;
+    next=synced('full',time,{rev:revision('c'),epoch:'process-epoch-2',incidents:[report('after-restart',time-1)]});
+    await adapter._refreshCollector();
+    assert.equal(adapter.collectorEpoch,'process-epoch-2');
+    assert.equal(adapter.collectorOverlay.size,2,'cold restart keeps previously observed reports');
+    assert.deepEqual(snapshots.at(-1).incidents.map(i=>i.id).sort(),['after-restart','historical']);
+  }finally{adapter.stop();}
+});
+
+test('unchanged inventory with a newer epoch resets cursor then recovers from full; stale source metadata cannot roll back',async()=>{
+  let time=NOW;
+  const item=report('stable-report');
+  const baseline=synced('full',NOW,{rev:revision('a'),incidents:[item],meta:{stats:{total:1}}});
+  let next=baseline;
+  const requests=[],snapshots=[],health=[];
+  const adapter=new ReportedIncidentsAdapter({collectorUrl:URL,directEnabled:false,now:()=>time,
+    collectorFetchImpl:async url=>{requests.push(url);return json(next);}});
+  adapter.on('snapshot',p=>snapshots.push(p)).on('collector',s=>health.push(s));
+  try{
+    adapter.isRunning=true;
+    await adapter._refreshCollector();
+    time=adapter.collectorNextAt;
+    next=synced('unchanged',time,{rev:revision('a'),base:revision('a'),epoch:'process-epoch-2',meta:{stats:{total:1}}});
+    await adapter._refreshCollector();
+    assert.equal(adapter.collectorRevision,null);
+    assert.equal(adapter.collectorOverlay.size,1);
+    assert.deepEqual(snapshots.at(-1).collectorNewIds,[]);
+    time=adapter.collectorNextAt;
+    next=synced('full',time,{rev:revision('a'),epoch:'process-epoch-2',incidents:[item],meta:{stats:{total:1}}});
+    await adapter._refreshCollector();
+    assert.equal(requests.at(-1),URL+'?sync=1');
+    assert.equal(adapter.collectorRevision,revision('a'));
+    assert.equal(adapter.collectorEpoch,'process-epoch-2');
+    assert.equal(health.at(-1).status,'online');
+    assert.equal(adapter.collectorOverlay.size,1);
+    const beforeGeneration=adapter.collectorLatest.generatedAt;
+    const beforeSuccess=health.at(-1).lastSuccessAt;
+    time=adapter.collectorNextAt;
+    next=synced('unchanged',NOW,{rev:revision('a'),base:revision('a'),epoch:'process-epoch-2',meta:{stats:{total:1}}});
+    await adapter._refreshCollector();
+    assert.equal(adapter.collectorLatest.generatedAt,beforeGeneration);
+    assert.equal(health.at(-1).lastSuccessAt,beforeSuccess);
+    assert.equal(health.at(-1).status,'degraded');
+    assert.equal(adapter.collectorRevision,revision('a'));
+    time=adapter.collectorNextAt;
+    next=synced('unchanged',time,{rev:revision('a'),base:revision('a'),epoch:'process-epoch-2',meta:{stats:{total:1}}});
+    await adapter._refreshCollector();
+    assert.equal(health.at(-1).status,'online');
+    assert.equal(health.at(-1).sources[0].lastSuccessAt,source(time).lastSuccessAt);
+    assert.equal(snapshots.at(-1).collectorGeneratedAt,iso(time));
+    assert.equal(snapshots.at(-1).collectorOnly,1);
+    assert.deepEqual(snapshots.at(-1).collectorNewIds,[]);
+  }finally{adapter.stop();}
 });

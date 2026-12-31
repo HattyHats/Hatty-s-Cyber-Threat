@@ -6,6 +6,11 @@
   <title>ThreatSphere 3D // Reported Cyber Incident Tracker</title>
   <meta name="description" content="A 3D globe of real cyber incidents as they are publicly reported, with source links, timestamps, and stated locations.">
 
+  <meta name="theme-color" content="#050811">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="./assets/icons/threatsphere.svg">
+  <link rel="apple-touch-icon" href="./assets/icons/threatsphere-192.png">
+
   <!-- Google Fonts for terminal typography -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -21,6 +26,7 @@
   <link rel="stylesheet" href="./css/intelligence.css">
   <link rel="stylesheet" href="./css/sensor-activity.css">
   <link rel="stylesheet" href="./css/defensive-alerts.css">
+  <link rel="stylesheet" href="./css/install-app.css?v=25">
 
   <!-- Import Map for Three.js -->
   <script type="importmap">
@@ -129,12 +135,16 @@
     <header class="hud-header">
       <div class="header-left">
         <div class="brand-title">
-          <div class="brand-radar-icon"></div>
+          <img class="brand-app-icon" src="./assets/icons/threatsphere.svg" alt="" width="30" height="30">
           <div class="brand-text">
             <h1>THREATSPHERE 3D</h1>
             <div class="brand-subtitle">REPORTED CYBER INCIDENT TRACKER</div>
           </div>
         </div>
+        <button class="btn-hud btn-install" id="install-app" type="button" title="Install ThreatSphere as an app" aria-label="Install ThreatSphere as an app" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M5 18v3h14v-3"/></svg>
+          INSTALL
+        </button>
       </div>
 
       <div class="header-center">
@@ -296,7 +306,18 @@
     <div class="noscript-message">ThreatSphere 3D needs JavaScript to load the report data and draw the globe.</div>
   </noscript>
 
+  <dialog class="install-dialog" id="install-dialog" aria-labelledby="install-title">
+    <div class="install-dialog-heading">
+      <img src="./assets/icons/threatsphere-192.png" width="58" height="58" alt="">
+      <h2 id="install-title">Install ThreatSphere</h2>
+    </div>
+    <p>Open the tracker in its own app window with a shortcut on your device. Reports still require an internet connection.</p>
+    <p id="install-help"></p>
+    <form method="dialog"><button type="submit" class="btn-hud">GOT IT</button></form>
+  </dialog>
+  <script src="./src/install-app.js?v=25"></script>
+
   <!-- MAIN ENTRY MODULE -->
-  <script type="module" src="./src/main.js"></script>
+  <script type="module" src="./src/main.js?v=25"></script>
 </body>
 </html>

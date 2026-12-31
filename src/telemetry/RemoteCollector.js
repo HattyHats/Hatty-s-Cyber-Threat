@@ -147,6 +147,21 @@ export function updateCollectorOverlay(overlay, incoming, now = Date.now()) {
   return new Map([...next.entries()].sort(([,a],[,b])=>sortTime(b)-sortTime(a)).slice(0,MAX_SESSION_COLLECTOR_RECORDS));
 }
 
+/** Apply only explicit removals from an authoritative incremental baseline.
+ * The collector overlay may use a legacy archive ID for the same canonical
+ * report, so match same source, verification and canonical identity as well. */
+export function removeCollectorOverlayRecords(overlay, removed) {
+  if (!removed.length) return overlay;
+  const next=new Map(overlay);
+  const deletedById=new Map(removed.map(item=>[item.id,item]));
+  const deletedByKey=new Map(removed.map(item=>[keyFor(item),item]));
+  for (const [key,item] of next) {
+    const deleted=deletedById.get(item.id) || deletedByKey.get(key) || deletedByKey.get(keyFor(item));
+    if (deleted && equivalentIdentity(item,deleted)) next.delete(key);
+  }
+  return next;
+}
+
 export function rememberCollectorKeys(known, incidents) {
   for (const incident of incidents) {
     known.add(keyFor(incident));

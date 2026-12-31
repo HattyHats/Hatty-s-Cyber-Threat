@@ -10,9 +10,10 @@ import { reportTimestamp } from '../ui/format.js';
 import { DIRECT_SOURCE, createDirectState, parseDirectXml, normalizeDirectItems, readDirectXml,
   updateDirectOverlay, directIdentity, mergeDirectArchive } from './DirectReportedFeed.js';
 import { resolveCollectorUrl, createCollectorState, readCollectorJson, collectorSnapshotReady,
-  collectorSourceCurrent, updateCollectorOverlay, rememberCollectorKeys, identifyCollectorNewReports,
+  collectorSourceCurrent, updateCollectorOverlay, removeCollectorOverlayRecords, rememberCollectorKeys, identifyCollectorNewReports,
   mergeCollectorArchive, COLLECTOR_INTERVAL_MS, COLLECTOR_TIMEOUT_MS, COLLECTOR_MAX_RETRY_MS
-} from './RemoteCollector.js';
+} from './RemoteCollector.js?v=25';
+import { collectorSyncUrl, prepareCollectorResponse, CollectorRevisionError } from './CollectorSync.js?v=25';
 
 const CLOCK_SKEW_MS = 60_000;
 const SOURCE_STATES = new Set(['online', 'degraded', 'offline', 'connecting']);
@@ -153,6 +154,10 @@ export class ReportedIncidentsAdapter {
     this.collectorFailures = 0;
     this.collectorHasLoaded = false;
     this.collectorLatest = null;
+    // Cursor and exact normalized inventory refer only to the hosted collector.
+    // The archive and bounded visitor-session overlay remain separate.
+    this.collectorRevision = null;
+    this.collectorEpoch = null;
     this.collectorOverlay = new Map();
     this.collectorKnown = new Set();
     this.collectorTimeoutMs = Number.isFinite(options.collectorTimeoutMs) && options.collectorTimeoutMs > 0
@@ -415,7 +420,8 @@ export class ReportedIncidentsAdapter {
     this.collectorState = {...this.collectorState,lastAttemptAt:new Date(attempt).toISOString()};
     this._emitCollector();
     try {
-      const response = await this.collectorFetchImpl(this.collectorUrl,{
+      const requestUrl = collectorSyncUrl(this.collectorUrl,this.collectorRevision);
+      const response = await this.collectorFetchImpl(requestUrl,{
         mode:'cors',credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',cache:'no-store',
         headers:{Accept:'application/json'},signal:controller.signal
       });
@@ -424,17 +430,16 @@ export class ReportedIncidentsAdapter {
       if (!this.isRunning || this._isHidden() || this.collectorController !== controller) return;
       if (controller.signal.aborted) throw new Error('Collector response timed out');
       const now = this.now();
-      if (!Array.isArray(raw?.incidents) || raw.incidents.length > 1000 ||
-          !Array.isArray(raw?.sources) || raw.sources.length > 100) {
-        throw new Error('Invalid collector response');
-      }
-      const payload = validateSnapshot(raw,now);
-      if (!collectorSnapshotReady(payload,now)) {
+      const sync = prepareCollectorResponse(raw,{
+        latest:this.collectorLatest,revision:this.collectorRevision,epoch:this.collectorEpoch,now,validateSnapshot
+      });
+      const payload = sync.payload;
+      if (sync.mode === 'pending' || !collectorSnapshotReady(payload,now)) {
         // A real hosted service may still be waking or seeding from the
         // archive. Do not treat that seed as a fresh poll or replace reports.
         const meta = payload.collector;
         const legitimatePending = typeof meta?.ready === 'boolean' && typeof meta?.bootstrapComplete === 'boolean' &&
-          (!meta.ready || !meta.bootstrapComplete || meta.lastCollectionAt === null || payload.loading);
+          (sync.mode === 'pending' || !meta.ready || !meta.bootstrapComplete || meta.lastCollectionAt === null || payload.loading);
         if (legitimatePending) {
           this.collectorState = {...this.collectorState,
             status:this.collectorHasLoaded?'degraded':'connecting',active:false,ready:false,
@@ -453,19 +458,30 @@ export class ReportedIncidentsAdapter {
         throw new Error('Older collector snapshot');
       }
       const previousSuccess = this.collectorState.lastSuccessAt;
-      const newcomers = identifyCollectorNewReports(payload.incidents,{
+      const newcomers = identifyCollectorNewReports(sync.upserts,{
         known:this.collectorKnown,archive:this.latestArchive,directOverlay:this.directOverlay,
         collectorOverlay:this.collectorOverlay,previousSuccessAt:previousSuccess,now,hasLoaded:this.collectorHasLoaded
       });
-      rememberCollectorKeys(this.collectorKnown,payload.incidents);
       const oldFingerprint = JSON.stringify([this.collectorLatest?.generatedAt,this.collectorLatest?.sources,
         this.collectorLatest?.sensorSummary,this.collectorLatest?.defensiveAlerts]);
       const nextFingerprint = JSON.stringify([payload.generatedAt,payload.sources,payload.sensorSummary,payload.defensiveAlerts]);
       const first = !this.collectorHasLoaded;
-      if (first || generation !== previousGeneration) {
-        this.collectorOverlay = updateCollectorOverlay(this.collectorOverlay,payload.incidents,now);
+      const changedReports = first || sync.removed.length > 0 ||
+        (sync.mode === 'delta' && sync.upserts.length > 0) ||
+        (sync.mode === 'full' && sync.revision !== this.collectorRevision) ||
+        (sync.mode === 'legacy' && (generation !== previousGeneration ||
+          JSON.stringify(this.collectorLatest?.incidents) !== JSON.stringify(payload.incidents)));
+      if (changedReports) {
+        let overlay = removeCollectorOverlayRecords(this.collectorOverlay,sync.removed);
+        overlay = updateCollectorOverlay(overlay,sync.upserts,now);
+        this.collectorOverlay = overlay;
+        rememberCollectorKeys(this.collectorKnown,sync.upserts);
       }
+      // Commit the new exact baseline/cursor only after all structural,
+      // revision and readiness checks (and the overlay update) succeeded.
       this.collectorLatest = payload;
+      this.collectorRevision = sync.revision;
+      this.collectorEpoch = sync.epoch;
       this.collectorHasLoaded = true;
       this.collectorFailures = 0;
       const fresh = payload.sources.filter(source=>collectorSourceCurrent(source,generation,now)).length;
@@ -479,9 +495,13 @@ export class ReportedIncidentsAdapter {
         sources:payload.sources,accepted:payload.incidents.length,retained:this.collectorOverlay.size
       };
       this._emitCollector();
-      if (first || oldFingerprint!==nextFingerprint || generation!==previousGeneration) this._publishMerged([],newcomers);
+      if (changedReports || oldFingerprint!==nextFingerprint || generation!==previousGeneration) this._publishMerged([],newcomers);
     } catch (error) {
       if (!this.isRunning || this._isHidden() || this.collectorController !== controller) return;
+      // A bad cursor/patch is never committed. The next scheduled check asks
+      // for a full baseline; ordinary network failures keep the cursor so a
+      // later successful request can efficiently catch up.
+      if (error instanceof CollectorRevisionError) this.collectorRevision = null;
       this.collectorFailures = Math.min(8,this.collectorFailures + 1);
       this.collectorState = {...this.collectorState,
         status:this.collectorHasLoaded?'degraded':'offline',active:false,ready:false,

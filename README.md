@@ -1,6 +1,6 @@
 # ThreatSphere 3D — Reported Cyber Incident Tracker
 
-ThreatSphere 3D is an interactive, browser-based globe for exploring **publicly reported cyber incidents**. Select a location or a report to read what its source published, compare related coverage, and inspect source links and timestamps. No simulated attacks are generated. Version 2.4 expands the publicly linked incident coverage to 18 publisher feeds, retaining the hosted collector, direct publisher checks, and independent Activity and Alerts views.
+ThreatSphere 3D is an interactive, browser-based globe for exploring **publicly reported cyber incidents**. Select a location or a report to read what its source published, compare related coverage, and inspect source links and timestamps. No simulated attacks are generated. Version 2.5 retains the 18 public reporting feeds, adds a bandwidth-efficient collector refresh, and makes ThreatSphere installable as a standalone web app. The direct publisher checks and independent Activity and Alerts views remain available.
 
 **[Open ThreatSphere 3D](https://hattyhats.github.io/Hatty-s-Cyber-Threat/)**
 
@@ -51,6 +51,10 @@ The **Reports** tab preserves the existing report filters and charts. **Activity
 The **Alerts** tab presents official defensive intelligence from the [CISA Known Exploited Vulnerabilities Catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog). Its aggregate catalog count and publication dates are distinct from incident counts. It links to official guidance and recommends routine protective actions for systems users administer. It attempts catalog refresh about every six hours.
 
 Supplemental source outages retain the last valid dated summaries. Missing values remain unavailable, never fabricated. These additional panels do not change report markers, reported incident counts, or source-health totals.
+
+## Install ThreatSphere as an app
+
+On supported versions of Chrome, the site can be installed as a standalone app from the in-site install control or the browser's install menu. The app uses the same public site and data sources as the browser version, with its own home-screen icon and standalone window. Installation is optional and does not require an account. Live reports and source status still require a connection.
 
 ## Run a private local preview
 
@@ -117,7 +121,14 @@ For local development only, a loopback preview can use a query parameter
 `?collector=http://127.0.0.1:4234/data/snapshot.json`. This override is ignored
 on public websites. No cookies or API tokens are sent to the collector.
 The visitor-facing archive and browser-direct publisher feed remain independent
-when the collector is starting, unavailable or delayed. Never use scheduled
+when the collector is starting, unavailable or delayed. The collector supports an
+optional versioned incremental sync protocol on the existing snapshot endpoint.
+After a full initial inventory, a visible browser checks for new or corrected reports,
+explicit removals and current source status approximately once per minute. An unchanged
+inventory returns metadata instead of all report records; older or restarted collectors
+can fall back to a full snapshot. This reduces repeated data transfers without claiming
+that polling time is incident publication time. Actual bandwidth depends on visit
+duration, traffic, report changes and hosting usage. Never use scheduled
 artificial requests to prevent idle sleep. Check Render's current free usage
 limits and paid-plan options in its dashboard before enabling anything billable.
 

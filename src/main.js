@@ -4,11 +4,11 @@
  * report snapshot. New reports are picked up on each snapshot refresh.
  */
 
-import { configuredCollectorUrl } from './config.js';
+import { configuredFeedOptions } from './config.js?v=25';
 import { CyberGlobe } from './core/Globe.js';
 import { IncidentMarkers } from './core/IncidentMarkers.js';
 import { SoundFX } from './audio/SoundFX.js';
-import { ReportedIncidentsAdapter } from './telemetry/ReportedFeed.js';
+import { ReportedIncidentsAdapter } from './telemetry/ReportedFeed.js?v=25';
 import { TelemetryFeed } from './ui/TelemetryFeed.js';
 import { Observatory, publishedTime } from './ui/Observatory.js';
 import { DossierDrawer } from './ui/DossierDrawer.js';
@@ -135,7 +135,7 @@ class ThreatSphereApp {
     this._bindToast();
     this._bindAudioUnlock();
 
-    this.feedAdapter = new ReportedIncidentsAdapter({ collectorUrl: configuredCollectorUrl() });
+    this.feedAdapter = new ReportedIncidentsAdapter(configuredFeedOptions());
     this.feedAdapter.on('snapshot', (payload) => this._handleSnapshot(payload));
     this.feedAdapter.on('connection', (state) => this._handleConnection(state));
     this.feedAdapter.on('direct', state => this._handleDirect(state));

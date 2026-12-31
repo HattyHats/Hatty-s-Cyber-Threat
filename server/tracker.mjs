@@ -8,6 +8,7 @@
 import { SOURCES, normalizeSourceItems, canonicalReportUrl, parseReportedAt, omitMarkedAiReport, isIncidentReport } from './feeds.mjs';
 import { translationService } from './translate.mjs';
 import { matchLocation } from './locations.mjs';
+import { reportContentFingerprint } from './report-revisions.mjs';
 
 export const MAX_STORED_INCIDENTS = 700;
 export const MAX_FEED_BYTES = 3_000_000;
@@ -375,7 +376,11 @@ export class TrackerStore {
           added.push(incident);
           continue;
         }
-        if (changed || !incomingFailed) {
+        if (changed || (!incomingFailed && incident.translation)) {
+          // Some feeds/translation retries are normalized again even when
+          // nothing visible changed. Do not fabricate a report correction
+          // merely because a poll completed or updatedAt would differ.
+          if (reportContentFingerprint(existing) === reportContentFingerprint(incident)) continue;
           incident.updatedAt = now.toISOString();
           this.incidents.set(incident.id, incident);
           refreshed.push(incident);

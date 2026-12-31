@@ -1,0 +1,54 @@
+/* Keep installation controls beside the brand, on every device. */
+.hud-header .header-left {
+  gap: 10px;
+}
+.brand-app-icon {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  border-radius: 7px;
+  display: block;
+}
+.btn-install {
+  border-color: #286477;
+  color: #aaf7ff;
+  padding-inline: 8px;
+  white-space: nowrap;
+}
+.btn-install svg { width: 13px; height: 13px; flex: 0 0 13px; }
+.btn-install[hidden] { display: none !important; }
+.btn-install:focus-visible, .install-dialog button:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 3px;
+}
+.install-dialog {
+  margin: auto;
+  width: min(440px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  padding: 22px;
+  border: 1px solid #2a758b;
+  border-radius: 10px;
+  color: #d8e8f8;
+  background: #0a1729;
+  box-shadow: 0 20px 70px #000a;
+}
+.install-dialog::backdrop { background: rgba(0, 5, 13, .8); }
+.install-dialog-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.install-dialog-heading img { width: 58px; height: 58px; border-radius: 13px; }
+.install-dialog h2 { font-size: 18px; color: #e8fcff; line-height: 1.3; }
+.install-dialog p { color: #afc5d9; margin: 0 0 14px; line-height: 1.55; }
+.install-dialog form { display: flex; justify-content: flex-end; }
+.install-dialog .btn-hud { min-height: 40px; }
+@media (max-width: 768px) {
+  .hud-header .header-left { gap: 8px; }
+  .brand-app-icon { width: 25px; height: 25px; flex-basis: 25px; }
+  .btn-install { padding: 4px 6px; min-height: 26px; }
+  .btn-install svg { width: 11px; height: 11px; flex-basis: 11px; }
+}
+@media (display-mode: standalone) { .btn-install { display: none !important; } }

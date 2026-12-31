@@ -112,7 +112,20 @@ export function configuredCollectorUrl(location = globalThis.location, configure
     const hosted = url.protocol === 'https:' && /^[a-z0-9-]+\.onrender\.com$/i.test(url.hostname) && !url.port;
     const loopback = isLocal && url.protocol === 'http:' && ['127.0.0.1','localhost','[::1]'].includes(url.hostname);
     if (!hosted && !loopback) return '';
-    // A site served by the collector already uses its same-origin feed.
-    return url.origin === location.origin ? '' : url.href;
+    // Local same-origin overrides keep ordinary static preview behavior.
+    // The configured hosted app must also use the bandwidth-efficient collector.
+    return loopback && url.origin === location.origin ? '' : url.href;
   } catch { return ''; }
+}
+
+// The hosted site's archive fallback comes from GitHub Pages, not another
+// full download from Render. All other origins retain their local archive.
+export function configuredFeedOptions(location = globalThis.location, configured = LIVE_COLLECTOR_URL) {
+  const collectorUrl = configuredCollectorUrl(location, configured);
+  const hostedRoot = collectorUrl && location?.protocol === 'https:' &&
+    new URL(collectorUrl).origin === location.origin;
+  return {
+    collectorUrl,
+    ...(hostedRoot ? { snapshotUrl: 'https://hattyhats.github.io/Hatty-s-Cyber-Threat/data/snapshot.json' } : {})
+  };
 }

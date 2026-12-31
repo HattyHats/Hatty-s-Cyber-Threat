@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="ThreatSphere shield and globe">
+  <defs>
+    <radialGradient id="field" cx="52%" cy="42%" r="73%">
+      <stop offset="0" stop-color="#133d54"/>
+      <stop offset=".55" stop-color="#091a2d"/>
+      <stop offset="1" stop-color="#040914"/>
+    </radialGradient>
+    <linearGradient id="metal" x1=".1" y1="0" x2=".9" y2="1">
+      <stop offset="0" stop-color="#e8ffff"/>
+      <stop offset=".25" stop-color="#55f5ff"/>
+      <stop offset=".75" stop-color="#00bfd7"/>
+      <stop offset="1" stop-color="#0082d0"/>
+    </linearGradient>
+    <linearGradient id="sweep" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#04eaeb" stop-opacity="0"/>
+      <stop offset="1" stop-color="#3ffff3" stop-opacity=".53"/>
+    </linearGradient>
+    <clipPath id="inner">
+      <circle cx="256" cy="245" r="108"/>
+    </clipPath>
+  </defs>
+  <rect width="512" height="512" rx="102" fill="url(#field)"/>
+  <path d="M72 133V88h45M395 88h45v45M72 379v45h45M395 424h45v-45" stroke="#22748c" stroke-width="5" stroke-linecap="round" opacity=".48" fill="none"/>
+  <g stroke="#16748b" stroke-width="3" opacity=".16" fill="none">
+    <path d="M109 132h294M109 191h294M109 251h294M109 310h294M109 370h294"/>
+    <path d="M137 115v286M196 115v286M256 115v286M315 115v286M375 115v286"/>
+  </g>
+  <path d="M256 68l150 56v104c0 103-63 181-150 216-87-35-150-113-150-216V124z" fill="#07dceb" opacity=".11" stroke="#0cf4ff" stroke-width="25" stroke-linejoin="round"/>
+  <path d="M256 68l150 56v104c0 103-63 181-150 216-87-35-150-113-150-216V124z" fill="#0b2033" stroke="url(#metal)" stroke-width="15" stroke-linejoin="round"/>
+  <path d="M256 85l132 49v94c0 89-53 158-132 193" fill="none" stroke="#a0ffff" stroke-width="3" opacity=".44" stroke-linecap="round"/>
+  <circle cx="256" cy="245" r="108" fill="#081b2d" stroke="#1caec0" stroke-width="8"/>
+  <g clip-path="url(#inner)">
+    <path d="M256 245L334 162A114 114 0 0 1 368 245z" fill="url(#sweep)"/>
+    <g stroke="#58dbea" stroke-width="7" opacity=".76" fill="none">
+      <ellipse cx="256" cy="245" rx="48" ry="107"/>
+      <path d="M148 245h216M161 196q95 52 190 0M161 294q95-52 190 0"/>
+    </g>
+    <path d="M256 245l78-83" stroke="#e0ffff" stroke-width="8" stroke-linecap="round"/>
+  </g>
+  <circle cx="256" cy="245" r="108" stroke="#69f8ff" stroke-width="7" fill="none"/>
+  <circle cx="256" cy="245" r="12" fill="#eaffff"/>
+  <circle cx="334" cy="162" r="16" fill="#ffc66f" stroke="#091928" stroke-width="5"/>
+  <path d="M217 374h78" stroke="#3ae8f3" stroke-width="7" stroke-linecap="round" opacity=".75"/>
+</svg>
