@@ -42,7 +42,7 @@ jobs:
       - name: Build site and refresh report data
         run: |
           mkdir -p _site/data
-          cp index.html _site/
+          cp index.html manifest.webmanifest sw.js _site/
           cp -R css src assets _site/
           node scripts/update-data.mjs \
             --output _site/data/snapshot.json \
