@@ -13,3 +13,6 @@ Public incident reports, headlines, and summaries are fetched from the sources l
 - SANS Technology Institute, Internet Storm Center / DShield: aggregate daily reporting data, attributed in the Activity view. API documentation and usage terms: https://isc.sans.edu/api/ and https://isc.sans.edu/feeds_doc.html. Data license: https://creativecommons.org/licenses/by-nc-sa/4.0/. The tracker presents attributed aggregates, not a resale of the feed.
 - CISA Known Exploited Vulnerabilities Catalog: public defensive catalog information, linked and attributed in the Alerts view; https://www.cisa.gov/known-exploited-vulnerabilities-catalog.
 - The Record: direct publisher feed at https://therecord.media/feed; source article links and publication timestamps are retained. Publishers retain rights in their material.
+
+## Expanded publisher coverage
+The new publisher feeds are used for source-linked headline metadata and publication dates only: TechCrunch Security, iTnews Australia, The Hacker News, Infosecurity Magazine, Security NEXT, Computer Weekly, Ars Technica Security, and KrebsOnSecurity. No new publisher article body or RSS summary is republished. Publishers retain their rights; readers are directed to the original articles.

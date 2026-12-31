@@ -128,6 +128,126 @@ export const SOURCES = [
     intervalMs: 180_000,
     timeoutMs: 20_000,
     maxItems: 30
+  },
+  {
+    id: 'techcrunch-security',
+    name: 'TechCrunch',
+    label: 'TechCrunch Security',
+    url: 'https://techcrunch.com/category/security/feed/',
+    homepage: 'https://techcrunch.com/category/security/',
+    parser: 'news',
+    sourceType: 'news',
+    coveragePolicy: 'incident-headline',
+    language: 'en',
+    articleHosts: ['techcrunch.com'],
+    intervalMs: 180_000,
+    timeoutMs: 20_000,
+    maxItems: 20
+  },
+  {
+    id: 'itnews-au',
+    name: 'iTnews',
+    label: 'iTnews Australia · Security',
+    url: 'https://www.itnews.com.au/RSS/rss.ashx?ID=32&type=Category',
+    homepage: 'https://www.itnews.com.au/rss',
+    parser: 'news',
+    sourceType: 'news',
+    coveragePolicy: 'incident-headline',
+    language: 'en',
+    articleHosts: ['www.itnews.com.au'],
+    intervalMs: 180_000,
+    timeoutMs: 20_000,
+    maxItems: 20
+  },
+  {
+    id: 'the-hacker-news',
+    name: 'The Hacker News',
+    label: 'The Hacker News',
+    url: 'https://feeds.feedburner.com/TheHackersNews',
+    homepage: 'https://thehackernews.com/',
+    parser: 'news',
+    sourceType: 'news',
+    coveragePolicy: 'incident-headline',
+    language: 'en',
+    articleHosts: ['thehackernews.com'],
+    intervalMs: 180_000,
+    timeoutMs: 20_000,
+    maxItems: 20
+  },
+  {
+    id: 'infosecurity-magazine',
+    name: 'Infosecurity Magazine',
+    label: 'Infosecurity Magazine · UK',
+    url: 'https://www.infosecurity-magazine.com/rss/news/',
+    homepage: 'https://www.infosecurity-magazine.com/news/',
+    parser: 'news',
+    sourceType: 'news',
+    coveragePolicy: 'incident-headline',
+    language: 'en',
+    articleHosts: ['www.infosecurity-magazine.com'],
+    intervalMs: 240_000,
+    timeoutMs: 20_000,
+    maxItems: 20
+  },
+  {
+    id: 'security-next',
+    name: 'Security NEXT',
+    label: 'Security NEXT · Japan',
+    url: 'https://www.security-next.com/feed',
+    homepage: 'https://www.security-next.com/',
+    parser: 'news',
+    sourceType: 'news',
+    coveragePolicy: 'incident-headline',
+    language: 'ja',
+    articleHosts: ['www.security-next.com'],
+    intervalMs: 240_000,
+    timeoutMs: 20_000,
+    maxItems: 15
+  },
+  {
+    id: 'computer-weekly',
+    name: 'Computer Weekly',
+    label: 'Computer Weekly · IT Security',
+    url: 'https://www.computerweekly.com/rss/IT-security.xml',
+    homepage: 'https://www.computerweekly.com/news/IT-security',
+    parser: 'news',
+    sourceType: 'news',
+    coveragePolicy: 'incident-headline',
+    language: 'en',
+    articleHosts: ['www.computerweekly.com'],
+    intervalMs: 300_000,
+    timeoutMs: 20_000,
+    maxItems: 15
+  },
+  {
+    id: 'ars-technica-security',
+    name: 'Ars Technica',
+    label: 'Ars Technica · Security',
+    url: 'https://arstechnica.com/security/feed/',
+    homepage: 'https://arstechnica.com/security/',
+    parser: 'news',
+    sourceType: 'news',
+    coveragePolicy: 'incident-headline',
+    language: 'en',
+    articleHosts: ['arstechnica.com'],
+    intervalMs: 300_000,
+    timeoutMs: 20_000,
+    maxItems: 15
+  },
+  {
+    id: 'krebs-on-security',
+    name: 'KrebsOnSecurity',
+    label: 'KrebsOnSecurity',
+    url: 'https://krebsonsecurity.com/feed/',
+    homepage: 'https://krebsonsecurity.com/',
+    parser: 'news',
+    sourceType: 'news',
+    coveragePolicy: 'incident-headline',
+    language: 'en',
+    articleHosts: ['krebsonsecurity.com'],
+    intervalMs: 600_000,
+    timeoutMs: 20_000,
+    maxItems: 10
   }
 ];
 
@@ -384,7 +504,7 @@ function detectKind(text) {
   if (/ransomware|ran[cç]ongiciel|ransom\b|extort|ランサムウェア|랜섬웨어|ransomware/i.test(value)) {
     return 'ransomware_report';
   }
-  if (/\b(data\s+)?breach|\bdata (leak|theft|exposure)|\bleaked\b|\bstolen\b|\bexposed\b|\bcompromised\b|\bexfiltrat|\baccount takeover|\bcredential theft|\bfuite\b|\bvol[eé]es?\b|\bexpos[eé]es?\b|vazamento|datenleck|情報漏えい|유출|утечк/i.test(value)) {
+  if (/\b(data\s+)?breach|\bdata (leak|theft|exposure)|\bleaked\b|\bstolen\b|\bexposed\b|\bcompromised\b|\bexfiltrat|\baccount takeover|\bcredential theft|\bfuite\b|\bvol[eé]es?\b|\bexpos[eé]es?\b|vazamento|datenleck|情報漏えい|情報漏洩|情報流出|個人情報流出|個人情報が流出|顧客情報.*流出|유출|утечк/i.test(value)) {
     return 'breach';
   }
   return 'cyberattack';
@@ -403,6 +523,45 @@ export function isIncidentReport(title) {
   // Research or analysis can still disclose a real incident, but not general studies.
   if (/\b(research(?:ers?)?|analy[sz]is|report finds)\b/i.test(value) && !CLEAR_INCIDENT_RE.test(value)) return false;
   return true;
+}
+
+// Expanded publishers cover more than incidents. Keep their news mode
+// conservative: a published incident or concrete reported compromise, not a
+// roundup, trend, vulnerability bulletin, preventive shutdown or claim alone.
+const COVERAGE_EXCLUDE = /\b(?:worst hacks|best hacks|(?:worst|biggest|most damaging|most significant|major) (?:hacks|breaches|cyber[- ]?attacks|cyber incidents) of 20\d{2}|top \d+|year in review|year-end review|retrospective|look(?:ing)? back|anniversary|outlook|forecast|predictions?|lessons learned|record year|record \$[\d.]+[kmb]?\b.*\b(?:in|during) 20\d\d\b|jump in|surge in|rise in|increase in|drop in|decline in|attacks? (?:up|down) \d|makes up (?:a |one )?(?:quarter|third|half)|(?:could|might|may) (?:lead to|enable|allow) (?:a |an )?(?:hack|breach|attack)|ransomware threat|hacks? (?:are|is) reportedly powered|found a new way to cause chaos|(?:hacking|ransomware) group disrupted by police|global law enforcement operation|law enforcement dismantles|(?:EU|US|UK) sanctions|cyber[- ]?attack exercise|(?:regulator|ICO|court) (?:fines|warns)|(?:states|regulators) secure \$|CISA (?:flags|warns)|botnet targets exposed|skimmer hides|(?:hacks?|breaches|attacks?) drive price hikes)\b/i;
+const CONCRETE_EXPOSURE = /\b(?:data|information|credentials|records|accounts?)\b.{0,65}\b(?:was|were|has been|have been)\s+(?:stolen|leaked|exposed|compromised)\b/i;
+const INCIDENT_FACT = /\b(?:breach(?:ed|es)?|ransomware attack|cyber[- ]?attack(?:s)?|cyber(?:security)? incident|unauthori[sz]ed access|compromis(?:ed|es|ing)|intrusion|hacked|hacker[s]? stole|hacker[s]? (?:hit|breached|stole)|hack hit|stolen data|data (?:theft|leak|stolen|exposed)|(?:information|data|accounts?|systems?|code|credentials|records) (?:was |were |has been |have been )?(?:stolen|leaked|exposed|breached)|(?:leaked|stolen|exposed) (?:customer |personal |patient |employee )?(?:information|data|credentials|records))\b/i;
+const CLAIM_ONLY = /\b(?:hacker[s]?|hacking group|ransomware group|threat actor[s]?|cybercriminal[s]?)\b.{0,70}\bclaims? (?:to have|a breach|responsibility|it (?:stole|breached))\b/i;
+const ORG_CONFIRMATION = /\b(?:company|organization|agency|officials?|operator|victim|firm)\b.{0,60}\b(?:confirm(?:s|ed)?|disclos(?:es|ed)|acknowledg(?:es|ed))\b/i;
+const JP_INCIDENT = /(?:サイバー攻撃|不正アクセス|侵害|ランサムウェア(?:被害|攻撃)|(?:個人情報|顧客情報|取引先の個人情報|情報|データ)(?:など)?(?:が|の)?(?:流出|漏えい|漏洩)|(?:流出|漏えい|漏洩)(?:した|か|のおそれ|の可能性))/u;
+const JP_EXCLUDE = /(?:脆弱性|注意喚起|ガイド|先週注目|対策|調査結果|訓練|演習|紛失|墨塗り|セミナー|講演|法改正|ランキング|振り返り)/u;
+
+export function isExpandedIncidentReport(title, language = 'en', description = '') {
+  const value = stripHtml(title);
+  if (!value || value.length < 10) return false;
+  if (language === 'ja') return JP_INCIDENT.test(value) && !JP_EXCLUDE.test(value);
+  if (!isIncidentReport(value) && !/\bunauthori[sz]ed access\b/i.test(value)) return false;
+  // A business-service interruption may be a confirmed cyber incident if
+  // the publisher's own non-AI snippet explicitly attributes it to one.
+  const excerpt = aiSummaryPrefix(description) === null ? stripHtml(description).slice(0, 620) : '';
+  const confirmedOutage = /\boffline\b|\boutage\b|\bdowntime\b/i.test(value) &&
+    /\b(?:after|following|caused by|due to|in response to)\b.{0,65}\b(?:cyber[- ]?attack|ransomware attack|data breach|security incident)\b/i.test(excerpt);
+  if ((!INCIDENT_FACT.test(value) && !CONCRETE_EXPOSURE.test(value) && !confirmedOutage) || COVERAGE_EXCLUDE.test(value)) return false;
+  if (CLAIM_ONLY.test(value) && !ORG_CONFIRMATION.test(value)) return false;
+  // An outage is not a hack unless the headline attributes it to a reported
+  // cyber incident; a preventive shutdown or incident investigation alone is insufficient.
+  if (/\boffline\b|\boutage\b/i.test(value) && /\b(?:security concern|cybersecurity investigation)\b/i.test(value) &&
+      !/\b(?:cyber[- ]?attack|ransomware|breach|security incident|compromised)\b/i.test(value)) return false;
+  return true;
+}
+
+function publisherArticle(source, link) {
+  try {
+    const url = new URL(link);
+    const hosts = source.articleHosts || [];
+    return url.protocol === 'https:' && hosts.includes(url.hostname.toLowerCase()) &&
+      url.pathname !== '/' && !/^\/(?:feed|rss|atom)(?:\/|\.xml)?$/i.test(url.pathname);
+  } catch { return false; }
 }
 
 // Only explicit provider-generated summary labels trigger this rule; a real
@@ -582,18 +741,22 @@ function normalizeNews(source, item, now) {
   const title = item.title.trim();
   if (!title) return null;
 
+  const headlineOnly = source.coveragePolicy === 'incident-headline';
   const aiMarked = aiSummaryPrefix(item.description) !== null;
   const summary = aiMarked ? '' : cleanText(item.description, 620);
-  const location = matchLocation(title, summary);
-  const kind = detectKind(`${title} ${summary}`);
+  // For new publisher feeds retain headline metadata only; do not redistribute
+  // the article body or source description. Match affected places only from
+  // retained evidence so that archive restoration cannot change them.
+  const location = matchLocation(title, headlineOnly ? '' : summary);
+  const kind = detectKind(`${title} ${headlineOnly ? '' : summary}`);
 
   return buildIncident({
     id: hashId('news', `${source.id}|${canonicalReportUrl(item.link) || item.link}`),
     kind,
     title,
     headline: title,
-    summary: aiMarked ? omittedPublicSummary() : summary || 'No summary was provided in the feed. Open the original report for details.',
-    summaryProvenance: aiMarked ? 'source-ai-omitted' : null,
+    summary: aiMarked ? omittedPublicSummary() : headlineOnly ? 'Publisher headline and publication date only. Open the original linked report for full context.' : summary || 'No summary was provided in the feed. Open the original report for details.',
+    summaryProvenance: aiMarked ? 'source-ai-omitted' : headlineOnly ? 'publisher-headline-only' : null,
     victim: null,
     group: null,
     sector: null,
@@ -637,7 +800,7 @@ export function normalizeSourceItems(source, xml, now = new Date()) {
     } else if (source.parser === 'ransomware_attacks') {
       incident = normalizeCyberattack(source, item, now);
     } else {
-      if (!isIncidentReport(item.title)) {
+      if (source.coveragePolicy === 'incident-headline' ? (!publisherArticle(source, item.link) || !isExpandedIncidentReport(item.title, source.language, item.description)) : !isIncidentReport(item.title)) {
         filtered++;
         continue;
       }

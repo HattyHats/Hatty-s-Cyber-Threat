@@ -180,9 +180,10 @@ function restoreIncident(incident, now) {
   } else if (!location?.note?.startsWith('Country reported by the source.')) {
     location = matchLocation(incident.headline || incident.title, `${incident.title || ''} ${incident.summary || ''}`);
   }
+  const source = SOURCES.find(source => source.id === (incident.sourceId || incident.source?.id));
   return {
     ...incident,
-    ...(SOURCES.find(source => source.id === (incident.sourceId || incident.source?.id))?.parser === 'news' && !isIncidentReport(incident.original?.headline || incident.headline || incident.title) ? { legacyFilterReview: true } : {}),
+    ...(source?.parser === 'news' && source.coveragePolicy !== 'incident-headline' && !isIncidentReport(incident.original?.headline || incident.headline || incident.title) ? { legacyFilterReview: true } : {}),
     reportedAt,
     reportDateStatus: reportedAt ? 'published' : 'unknown',
     location,

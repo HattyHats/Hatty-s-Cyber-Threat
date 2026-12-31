@@ -385,7 +385,7 @@ function victimEvidence(normalizedText, match) {
   const following = wordsAfterMatch(normalizedText, match).filter(word => word !== 's' && word !== 'based');
   if (following.slice(0, 2).some(word => VICTIM_WORDS.has(word))) return 3;
   if (/\b(?:university|college|city|county|government|ministry|hospital|school|bank|municipality)\s+of\s*$/.test(before)) return 3;
-  if (/^s?\s*(?:was|were|has been|is|suffered|experienced|reported|disclosed|confirmed|hit|targeted)\b/.test(after)) return 2;
+  if (/^s?\s*(?:was|were|has been|is|suffer(?:s|ed)?|experience(?:s|d)?|report(?:s|ed)?|disclos(?:e|es|ed)|confirm(?:s|ed)?|hit|targeted)\b/.test(after)) return 2;
   if (LOCATION_RELATION_RE.test(before) && /\b(?:victim|affected|targeted|hit|attack|attacked|breach|breached|hacked|incident|hospital|company|firm|school|government|headquartered|based)\b/.test(before.slice(-95))) return 2;
   return 0;
 }

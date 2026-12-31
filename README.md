@@ -1,6 +1,6 @@
 # ThreatSphere 3D — Reported Cyber Incident Tracker
 
-ThreatSphere 3D is an interactive, browser-based globe for exploring **publicly reported cyber incidents**. Select a location or a report to read what its source published, compare related coverage, and inspect source links and timestamps. No simulated attacks are generated. Version 2.3 adds an optional hosted collector for faster refreshes when available, alongside the direct publisher and independent Activity and Alerts views.
+ThreatSphere 3D is an interactive, browser-based globe for exploring **publicly reported cyber incidents**. Select a location or a report to read what its source published, compare related coverage, and inspect source links and timestamps. No simulated attacks are generated. Version 2.4 expands the publicly linked incident coverage to 18 publisher feeds, retaining the hosted collector, direct publisher checks, and independent Activity and Alerts views.
 
 **[Open ThreatSphere 3D](https://hattyhats.github.io/Hatty-s-Cyber-Threat/)**
 
@@ -31,6 +31,16 @@ ThreatSphere collects these public feeds directly from their publishers:
 | [SecurityWeek](https://www.securityweek.com/) | Cybersecurity news |
 | [Cybersecurity Dive](https://www.cybersecuritydive.com/) | Cybersecurity news |
 | [The Register Security](https://www.theregister.com/security/) | Security news |
+| [TechCrunch Security](https://techcrunch.com/category/security/) | Global technology incident reporting |
+| [iTnews Australia](https://www.itnews.com.au/rss) | Australian technology and security reporting |
+| [The Hacker News](https://thehackernews.com/) | Global cybersecurity reporting |
+| [Infosecurity Magazine](https://www.infosecurity-magazine.com/news/) | UK and international cybersecurity |
+| [Security NEXT](https://www.security-next.com/) | Japanese security reporting |
+| [Computer Weekly IT Security](https://www.computerweekly.com/news/IT-security) | Enterprise and UK security reporting |
+| [Ars Technica Security](https://arstechnica.com/security/) | Technology incident reporting |
+| [KrebsOnSecurity](https://krebsonsecurity.com/) | Independent security investigations |
+
+The eight new publishers use conservative incident-headline selection and only link to verified publisher article hosts. They retain source headline metadata and dates rather than republishing article descriptions. Publisher text marked AI-generated remains omitted. Japanese reporting is screened for incident language and can use the existing labeled translation workflow; undocumented countries stay unknown. Existing sources are checked at their original 1–3-minute intervals while the collector runs. New feeds use 3–10-minute intervals to respect publication frequency and avoid excessive traffic. A successful feed retrieval can contain zero qualifying new reports.
 
 Source status shows the most recent poll attempt and successful response. Public feeds may change, be delayed, or become unavailable. The tracker preserves previously collected records when a feed fails and shows the resulting source state.
 
