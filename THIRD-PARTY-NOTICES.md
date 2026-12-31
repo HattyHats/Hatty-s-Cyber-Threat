@@ -7,3 +7,9 @@ The MIT License in [LICENSE](LICENSE) covers the ThreatSphere 3D source code. It
 - **Earth textures and country border data** in `assets/textures/earth-night.jpg`, `assets/textures/earth-topology.png`, and `assets/data/country_borders.json`. These files came with the existing project, and their original source and licence were not recorded. Check the terms of the original source before you share or sell copies of these files.
 
 Public incident reports, headlines, and summaries are fetched from the sources listed in the README. They are not part of this software.
+
+## Public defensive and sensor data
+
+- SANS Technology Institute, Internet Storm Center / DShield: aggregate daily reporting data, attributed in the Activity view. API documentation and usage terms: https://isc.sans.edu/api/ and https://isc.sans.edu/feeds_doc.html. Data license: https://creativecommons.org/licenses/by-nc-sa/4.0/. The tracker presents attributed aggregates, not a resale of the feed.
+- CISA Known Exploited Vulnerabilities Catalog: public defensive catalog information, linked and attributed in the Alerts view; https://www.cisa.gov/known-exploited-vulnerabilities-catalog.
+- The Record: direct publisher feed at https://therecord.media/feed; source article links and publication timestamps are retained. Publishers retain rights in their material.

@@ -1,0 +1,39 @@
+/* Activity is visibly separate, even when embedded in the Observatory. */
+.sensor-panel {
+  color:#d8e8f8; background:#0d1a2c; border:1px solid #285b71;
+  border-radius:3px; padding:10px; margin-top:13px; min-width:0;
+  font:10px/1.45 var(--font-mono,'JetBrains Mono',monospace);
+}
+.sensor-heading { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:7px; }
+.sensor-panel .sensor-heading h2 { margin:0; font-size:12px; line-height:1.35; color:#86e5d3; flex:1 1 auto; text-transform:none; }
+.sensor-state { padding:2px 5px; border:1px solid currentColor; border-radius:2px; font-size:9px; color:#f6ca79; }
+.sensor-state-current { color:#88e2b5; }
+.sensor-state-unavailable { color:#ffb3bb; }
+.sensor-note,.sensor-panel .sensor-explainer p { color:#b2c5d8; margin:0 0 8px; }
+.sensor-period { color:#c0f4e9; font-weight:700; margin:8px 0 6px; }
+.sensor-metric-grid { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+.sensor-metric { border:1px solid #21445c; background:#101f35; padding:8px; display:grid; gap:3px; min-width:0; }
+.sensor-metric:first-child { grid-column:1/-1; }
+.sensor-metric-title { color:#afc9df; font-weight:700; }
+.sensor-metric strong { color:#dcfff7; font-size:16px; overflow-wrap:anywhere; }
+.sensor-metric:first-child strong { font-size:20px; }
+.sensor-metric-caption { color:#9eb6c9; font-size:9px; }
+.sensor-panel h3 { font-size:10px; margin:12px 0 7px; color:#b4e9df; }
+.sensor-chart { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:3px; }
+.sensor-chart-column { display:flex; flex-direction:column; align-items:center; text-align:center; min-width:0; }
+.sensor-chart-count { font-size:8px; color:#caede9; max-width:100%; overflow:hidden; }
+.sensor-chart-track { width:80%; height:35px; margin:4px 0; background:#1c3044; display:flex; align-items:flex-end; }
+.sensor-chart-bar { width:100%; background:linear-gradient(#72e2c9,#247d98); }
+.sensor-chart-missing { background:repeating-linear-gradient(135deg,#243749,#243749 3px,#14263a 3px,#14263a 6px); }
+.sensor-chart-date { font-size:8px; color:#abc0d3; white-space:nowrap; }
+.sensor-warning { color:#f6ca79; border-left:2px solid #c9944a; padding-left:7px; margin:9px 0; }
+.sensor-timing { display:grid; gap:3px; margin-top:10px; color:#abc0d3; }
+.sensor-explainer { margin-top:9px; padding-top:8px; border-top:1px solid #285b71; }
+.sensor-explainer summary { color:#b6e5e5; cursor:pointer; font-weight:700; list-style:revert; display:list-item; min-height:0; padding:0 0 6px 0; }
+.sensor-explainer summary::after { content:none !important; }
+.sensor-attribution-link { color:#9de9e4; text-decoration:underline; }
+@media(max-width:360px) { .sensor-chart-date { font-size:7px; } .sensor-panel { padding:8px; } }
+
+.sensor-previous-day { display:grid; gap:3px; padding:8px; margin-top:7px; background:#102638; border:1px solid #285b71; color:#b9d4e5; font-size:9px; }
+.sensor-previous-day strong { font-size:13px; color:#e1fff7; overflow-wrap:anywhere; }
+.sensor-provisional { margin:7px 0 0; font-size:9px; }

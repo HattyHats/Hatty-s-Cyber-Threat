@@ -18,6 +18,9 @@
   <link rel="stylesheet" href="./css/observatory.css">
   <link rel="stylesheet" href="./css/source-health.css">
   <link rel="stylesheet" href="./css/brief.css">
+  <link rel="stylesheet" href="./css/intelligence.css">
+  <link rel="stylesheet" href="./css/sensor-activity.css">
+  <link rel="stylesheet" href="./css/defensive-alerts.css">
 
   <!-- Import Map for Three.js -->
   <script type="importmap">
@@ -205,6 +208,14 @@
     <details class="observatory-panel" id="observatory-panel">
       <summary><span>◉ GLOBAL OBSERVATORY</span><span class="obs-count">Loading reports...</span></summary>
       <div class="obs-body">
+        <div class="intel-tabs" role="tablist" aria-label="Observatory sections">
+          <button type="button" role="tab" id="intel-tab-reports" aria-selected="true" aria-controls="intel-reports">Reports</button>
+          <button type="button" role="tab" id="intel-tab-activity" aria-selected="false" tabindex="-1" aria-controls="intel-activity">Activity</button>
+          <button type="button" role="tab" id="intel-tab-alerts" aria-selected="false" tabindex="-1" aria-controls="intel-alerts">Alerts</button>
+        </div>
+        <section id="intel-reports" role="tabpanel" aria-labelledby="intel-tab-reports" tabindex="0">
+        <p class="intel-note" id="intel-collector-status" hidden></p>
+        <p class="intel-note" id="intel-direct-status">Direct report feed: checking…</p>
         <p class="obs-explainer">Browse retained public reports and unverified claims. Counts are report records, not unique hacks. Markers show reported locations, never attack origins.</p>
         <div class="obs-filters">
           <label>Reported time<select id="obs-window">
@@ -226,6 +237,13 @@
         <h2>Report categories</h2>
         <div class="obs-types"></div>
         <p class="obs-coverage" aria-live="polite">Map coverage loading…</p>
+        </section>
+        <section id="intel-activity" role="tabpanel" aria-labelledby="intel-tab-activity" tabindex="0" hidden>
+          <div id="sensor-summary" aria-label="Network sensor activity"></div>
+        </section>
+        <section id="intel-alerts" role="tabpanel" aria-labelledby="intel-tab-alerts" tabindex="0" hidden>
+          <div id="defensive-alerts" class="defensive-alerts"></div>
+        </section>
       </div>
     </details>
 
@@ -260,7 +278,7 @@
       </div>
 
       <div class="footer-stat-box">
-        <div class="stat-label">FRESH SOURCES</div>
+        <div class="stat-label" id="fresh-source-label">FRESH SNAPSHOT SOURCES</div>
         <div class="stat-value-large" id="metric-sources-online" style="color: #00ff9d;">0 / 0</div>
         <div class="stat-label">LAST FEED SUCCESS: <span id="metric-last-sync">—</span></div>
       </div>

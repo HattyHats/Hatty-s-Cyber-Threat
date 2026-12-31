@@ -284,9 +284,10 @@ export class DossierDrawer {
               <span class="val">${escapeHtml(incident.reportedAt ? formatUTCDateTime(incident.reportedAt) : 'Unknown time')}</span>
             </div>
             <div class="meta-item">
-              <span class="label">FIRST SEEN BY TRACKER</span>
+              <span class="label">${incident.firstSeenProvenance === 'browser-direct' ? 'FIRST SEEN IN THIS BROWSER' : incident.source?.retrieval === 'remote-collector' ? 'FIRST SEEN BY COLLECTOR' : 'FIRST SEEN BY TRACKER'}</span>
               <span class="val">${escapeHtml(incident.firstSeenAt ? formatUTCDateTime(incident.firstSeenAt) : 'Unknown time')}</span>
             </div>
+            ${incident.archiveFirstSeenAt ? `<div class="meta-item"><span class="label">FIRST SEEN IN ARCHIVE</span><span class="val">${escapeHtml(formatUTCDateTime(incident.archiveFirstSeenAt))}</span></div>` : ''}
             <div class="meta-item">
               <span class="label">VERIFICATION STATUS</span>
               <span class="val confidence-val">${escapeHtml(verification.label)}</span>
@@ -382,7 +383,7 @@ export class DossierDrawer {
           `Impact: ${impact.severity} — ${impact.label}`,
           `Location: ${locationText}${incident.location?.precision ? ` (${incident.location.precision} precision)` : ''}`,
           `Reported: ${incident.reportedAt ? formatUTCDateTime(incident.reportedAt) : 'Unknown time'}`,
-          `First seen: ${incident.firstSeenAt ? formatUTCDateTime(incident.firstSeenAt) : 'Unknown time'}`,
+          `${incident.firstSeenProvenance === 'browser-direct' ? 'First seen in this browser' : 'First seen by tracker'}: ${incident.firstSeenAt ? formatUTCDateTime(incident.firstSeenAt) : 'Unknown time'}`,
           `Source: ${incident.source?.name || 'Public source'}${sourceUrl ? ` — ${sourceUrl}` : ''}`,
           `Verification: ${incident.verification?.label || 'PUBLIC REPORT'} — ${incident.verification?.note || 'Not independently verified.'}`,
           tInfo.translated || tInfo.untranslated ? `Language: ${languageValue}` : null,

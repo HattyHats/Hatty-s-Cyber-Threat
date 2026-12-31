@@ -4,6 +4,7 @@
  * report snapshot. New reports are picked up on each snapshot refresh.
  */
 
+import { configuredCollectorUrl } from './config.js';
 import { CyberGlobe } from './core/Globe.js';
 import { IncidentMarkers } from './core/IncidentMarkers.js';
 import { SoundFX } from './audio/SoundFX.js';
@@ -12,6 +13,8 @@ import { TelemetryFeed } from './ui/TelemetryFeed.js';
 import { Observatory, publishedTime } from './ui/Observatory.js';
 import { DossierDrawer } from './ui/DossierDrawer.js';
 import { HUDController } from './ui/HUD.js';
+import { renderSensorSummary } from './ui/SensorActivity.js';
+import { renderDefensiveAlerts } from './ui/DefensiveAlerts.js';
 import { escapeHtml, locationLabel, translationLabel, typeMeta } from './ui/format.js';
 
 class ThreatSphereApp {
@@ -27,6 +30,11 @@ class ThreatSphereApp {
     this.currentIncidents = [];
     this.selectedIncidentId = null;
     this.lastSnapshotTime = null;
+    this.directFeed = null;
+    this.collectorState = null;
+    this.snapshotConnectionState = 'connecting';
+    this.sensorSummary = null;
+    this.defensiveAlerts = null;
 
     this.seenIds = new Set();
     this.hasBaseline = false;
@@ -91,6 +99,7 @@ class ThreatSphereApp {
       onChange: filters => this.telemetryFeed.setObservatoryFilters(filters),
       onReset: filters => this.telemetryFeed.setObservatoryFilters(filters, { resetAll: true })
     });
+    this._bindIntelligenceTabs(obsEl);
     obsEl.addEventListener('toggle', () => {
       if (obsEl.open && window.matchMedia('(max-width: 768px)').matches) this.telemetryFeed.setMobileExpanded(false);
     });
@@ -126,13 +135,71 @@ class ThreatSphereApp {
     this._bindToast();
     this._bindAudioUnlock();
 
-    this.feedAdapter = new ReportedIncidentsAdapter();
+    this.feedAdapter = new ReportedIncidentsAdapter({ collectorUrl: configuredCollectorUrl() });
     this.feedAdapter.on('snapshot', (payload) => this._handleSnapshot(payload));
     this.feedAdapter.on('connection', (state) => this._handleConnection(state));
+    this.feedAdapter.on('direct', state => this._handleDirect(state));
+    this.feedAdapter.on('collector', state => this._handleCollector(state));
     this.feedAdapter.on('request', payload => this.hud?.updateRequest?.(payload));
     this.feedAdapter.start();
 
-    console.log('[ThreatSphere 3D] Operational. Waiting for reported incidents.');
+    console.log('[ThreatSphere 3D] Operational. Waiting for published reports and independent intelligence feeds.');
+  }
+
+  _bindIntelligenceTabs(container) {
+    const tabs = Array.from(container.querySelectorAll('.intel-tabs [role="tab"]'));
+    const activate = (tab, focus = false) => {
+      for (const button of tabs) {
+        const selected = button === tab;
+        button.setAttribute('aria-selected', String(selected));
+        button.tabIndex = selected ? 0 : -1;
+        const panel = document.getElementById(button.getAttribute('aria-controls'));
+        if (panel) panel.hidden = !selected;
+      }
+      if (focus) tab.focus();
+      this._renderIntelligence();
+    };
+    for (const tab of tabs) {
+      tab.addEventListener('click', () => activate(tab));
+      tab.addEventListener('keydown', event => {
+        const index = tabs.indexOf(tab);
+        let next;
+        if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+        else if (event.key === 'ArrowLeft') next = (index + tabs.length - 1) % tabs.length;
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = tabs.length - 1;
+        else return;
+        event.preventDefault();
+        activate(tabs[next], true);
+      });
+    }
+    this._renderIntelligence();
+    // Age labels must change even if a static snapshot does not.
+    this.intelligenceTimer = setInterval(() => {
+      if (container.open && document.visibilityState !== 'hidden') this._renderIntelligence();
+    }, 60_000);
+  }
+
+  _renderIntelligence() {
+    // Independent panels intentionally do not feed incident counters or markers.
+    const sensor = document.getElementById('sensor-summary');
+    const alerts = document.getElementById('defensive-alerts');
+    try { if (sensor) renderSensorSummary(sensor, this.sensorSummary); }
+    catch (error) { console.warn('Sensor summary unavailable:', error); sensor.textContent = 'Sensor activity unavailable.'; }
+    try { if (alerts) renderDefensiveAlerts(alerts, this.defensiveAlerts); }
+    catch (error) { console.warn('Defensive alerts unavailable:', error); alerts.textContent = 'Defensive alerts unavailable.'; }
+  }
+
+  _handleCollector(state) {
+    this.collectorState = state || null;
+    this.hud?.updateCollector(this.collectorState);
+    if (this.snapshotConnectionState !== 'live') this._handleConnection(this.snapshotConnectionState);
+  }
+
+  _handleDirect(state, directOnly) {
+    this.directFeed = state || null;
+    this.hud?.updateDirect(this.directFeed, directOnly);
+    if (this.snapshotConnectionState !== 'live') this._handleConnection(this.snapshotConnectionState);
   }
 
   _bindFooterClearance() {
@@ -175,6 +242,7 @@ class ThreatSphereApp {
   }
 
   _handleConnection(state) {
+    this.snapshotConnectionState = state;
     this.hud?.setConnectionState(state);
     if (state === 'offline' || state === 'reconnecting') {
       window.dismissSplashScreen?.();
@@ -190,6 +258,14 @@ class ThreatSphereApp {
     }
 
     banner.hidden = false;
+    if (['offline','reconnecting'].includes(state) && this.collectorState?.lastSuccessAt) {
+      banner.textContent = 'GitHub archive unavailable · showing the latest available collector reports and retained session data.';
+      return;
+    }
+    if (['offline','reconnecting'].includes(state) && this.directFeed?.lastSuccessAt) {
+      banner.textContent = 'Published snapshot unavailable · showing available direct publisher reports and last downloaded archive, if any.';
+      return;
+    }
     if (state === 'offline') {
       const isLocal = ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(window.location.hostname);
       banner.textContent = isLocal
@@ -211,6 +287,12 @@ class ThreatSphereApp {
     if (!payload || typeof payload !== 'object') return;
 
     this._handleStatus(payload);
+    if (payload.directFeed) this._handleDirect(payload.directFeed, payload.directOnly);
+    if (payload.collectorState) this._handleCollector(payload.collectorState);
+    // A direct-only update does not erase previously downloaded supplementary data.
+    if (Object.hasOwn(payload, 'sensorSummary')) this.sensorSummary = payload.sensorSummary;
+    if (Object.hasOwn(payload, 'defensiveAlerts')) this.defensiveAlerts = payload.defensiveAlerts;
+    this._renderIntelligence();
 
     if (payload.loading) {
       this.hud?.setLoading(true);
@@ -227,20 +309,25 @@ class ThreatSphereApp {
     const previousSnapshotTime = this.lastSnapshotTime;
     const now = Date.now();
     const validSnapshotTime = typeof payload.generatedAt === 'string' ? Date.parse(payload.generatedAt) : NaN;
-    if (!Number.isFinite(validSnapshotTime)) return;
-    if (previousSnapshotTime !== null && validSnapshotTime < previousSnapshotTime) return;
-    const arrivedSinceLastSnapshot = isFirstBaseline || previousSnapshotTime === null
-      ? []
-      : incoming.filter(incident => {
-          const published = publishedTime(incident);
-          return !this.seenIds.has(incident.id) && published !== null
-            && published >= previousSnapshotTime && published <= now;
-        });
+    const hasStaticTime = Number.isFinite(validSnapshotTime);
+    if (!hasStaticTime && !payload.directFeed && !payload.collectorState) return;
+    if (hasStaticTime && previousSnapshotTime !== null && validSnapshotTime < previousSnapshotTime) return;
+    const directNewIds = new Set(Array.isArray(payload.directNewIds) ? payload.directNewIds : []);
+    const collectorNewIds = new Set(Array.isArray(payload.collectorNewIds) ? payload.collectorNewIds : []);
+    const archiveAdvanced = hasStaticTime && previousSnapshotTime !== null && validSnapshotTime > previousSnapshotTime;
+    const arrivedSinceLastSnapshot = isFirstBaseline ? [] : incoming.filter(incident => {
+      const published = publishedTime(incident);
+      if (this.seenIds.has(incident.id) || published === null || published > now) return false;
+      // The first browser-direct batch may contain old reports, not new attacks.
+      // A publisher-only change may pulse only after the adapter's next successful check.
+      return directNewIds.has(incident.id) || collectorNewIds.has(incident.id) || (archiveAdvanced && published >= previousSnapshotTime &&
+        !['browser-direct','remote-collector'].includes(incident.source?.retrieval));
+    });
     // A correction or a returning historical record is not a new incident.
     for (const incident of incoming) this.seenIds.add(incident.id);
     while (this.seenIds.size > 12000) this.seenIds.delete(this.seenIds.values().next().value);
     this.hasBaseline = true;
-    this.lastSnapshotTime = validSnapshotTime;
+    if (hasStaticTime) this.lastSnapshotTime = validSnapshotTime;
     this.currentIncidents = incoming;
 
     this.hud?.setLoading(false);

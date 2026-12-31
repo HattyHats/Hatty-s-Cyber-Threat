@@ -90,3 +90,29 @@ export const CITIES = [
   { name: 'Lagos', country: 'Nigeria', code: 'NG', lat: 6.5244, lon: 3.3792 },
   { name: 'Nairobi', country: 'Kenya', code: 'KE', lat: -1.2921, lon: 36.8219 }
 ];
+
+
+// Optional hosted report collector. Leave blank until its HTTPS endpoint is
+// verified. GitHub Pages continues to load its own archive regardless.
+export const LIVE_COLLECTOR_URL = '';
+
+export function configuredCollectorUrl(location = globalThis.location, configured = LIVE_COLLECTOR_URL) {
+  if (!location) return '';
+  const isLocal = ['127.0.0.1','localhost','[::1]'].includes(location.hostname);
+  let candidate = typeof configured === 'string' ? configured.trim() : '';
+  // Loopback-only test override; public visitors cannot inject a collector.
+  if (isLocal) {
+    const dev = new URLSearchParams(location.search || '').get('collector');
+    if (dev) candidate = dev;
+  }
+  if (!candidate) return '';
+  try {
+    const url = new URL(candidate);
+    if (url.username || url.password || url.hash || url.search || url.pathname !== '/data/snapshot.json') return '';
+    const hosted = url.protocol === 'https:' && /^[a-z0-9-]+\.onrender\.com$/i.test(url.hostname) && !url.port;
+    const loopback = isLocal && url.protocol === 'http:' && ['127.0.0.1','localhost','[::1]'].includes(url.hostname);
+    if (!hosted && !loopback) return '';
+    // A site served by the collector already uses its same-origin feed.
+    return url.origin === location.origin ? '' : url.href;
+  } catch { return ''; }
+}

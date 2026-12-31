@@ -1,0 +1,34 @@
+/* The extra intelligence streams are separate from report counts.
+   Tabs preserve the existing compact globe-first layout. */
+.intel-tabs {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px;
+  margin-bottom: 12px; padding: 3px; border: 1px solid #263e51;
+  background: #081321; border-radius: 5px;
+}
+.intel-tabs button {
+  min-width: 0; min-height: 32px; padding: 5px 2px; border: 1px solid transparent;
+  border-radius: 3px; color: #a8c1d4; background: transparent; font: inherit;
+  font-size: 10px; cursor: pointer;
+}
+.intel-tabs button[aria-selected="true"] {
+  color: #e5fbff; background: #153246; border-color: #357a94; font-weight: bold;
+}
+.intel-tabs button:hover { color: #fff; }
+.intel-tabs button:focus-visible, [role="tabpanel"]:focus-visible {
+  outline: 2px solid #47cfe3; outline-offset: 1px;
+}
+#intel-reports[hidden], #intel-activity[hidden], #intel-alerts[hidden] { display: none !important; }
+.intel-note { margin: 0 0 10px; padding: 7px 8px; font-size: 10px; line-height: 1.5;
+ color: #b7d9ec; background: #102336; border: 1px solid #25445a; border-radius: 4px; overflow-wrap: anywhere; }
+.intel-note[data-status="current"] { border-color: #287d65; color: #88edc3; }
+.intel-note[data-status="degraded"] { color: #f3d08a; border-color: #725c31; }
+.source-health-direct { margin-bottom: 14px; }
+@media(max-width: 768px) {
+ .intel-tabs button { min-height: 34px; }
+}
+
+.feed-direct { flex-shrink:0; color:#91edc7; border:1px solid #397c67; padding:1px 4px; border-radius:2px; font-size:8px; font-weight:bold; white-space:nowrap; margin-right:5px; }
+
+#intel-collector-status[hidden], .source-health-collector-block[hidden] { display:none !important; }
+.collector-source-list { margin-top:10px; display:grid; gap:5px; }
+.collector-source-row { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:5px; font-size:10px; color:#d4e8f5; }

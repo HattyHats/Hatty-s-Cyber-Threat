@@ -1,6 +1,6 @@
 # ThreatSphere 3D — Reported Cyber Incident Tracker
 
-ThreatSphere 3D is an interactive, browser-based globe for exploring **publicly reported cyber incidents**. Select a location or a report to read what its source published, compare related coverage, and inspect source links and timestamps. No simulated attacks are generated.
+ThreatSphere 3D is an interactive, browser-based globe for exploring **publicly reported cyber incidents**. Select a location or a report to read what its source published, compare related coverage, and inspect source links and timestamps. No simulated attacks are generated. Version 2.3 adds an optional hosted collector for faster refreshes when available, alongside the direct publisher and independent Activity and Alerts views.
 
 **[Open ThreatSphere 3D](https://hattyhats.github.io/Hatty-s-Cyber-Threat/)**
 
@@ -11,7 +11,7 @@ ThreatSphere 3D is an interactive, browser-based globe for exploring **publicly 
 - **Reported at** is the date and time supplied by the source, when usable. Missing or invalid publication times stay unknown; **first seen** is when the tracker first collected the record. Neither is necessarily the incident's start time.
 - Globe markers represent approximate affected locations found in source country metadata or inferred conservatively from report wording. Country and region markers use country centroids—not infrastructure locations, precise addresses, or attacker origins. Reports without usable location evidence remain in the feed.
 - Each record is a report, not a unique incident or a complete census of attacks. Different publishers may cover the same event, and related reports do not automatically prove each other's claims. The dashboard summarizes the retained archive, not worldwide attack volume.
-- Only the 700 most recent retained reports are stored. Search and filters operate on that archive. Report time filters and trends exclude unknown publication dates.
+- The published archive retains the 700 most recent report records. Supported browser-direct report entries are additionally available during the visitor’s session; they are not written back to the published archive. Search and filters operate on the available records. Report time filters and trends exclude unknown publication dates.
 - Machine translation, when available, is labeled; original wording remains available. Translation and location inference may be incomplete or wrong. Read the linked source for context.
 - The parser uses conservative headline filtering; coverage is necessarily incomplete and a public report may be incorrect or later amended. Connected, stale, degraded and unavailable source states are shown separately.
 
@@ -33,6 +33,14 @@ ThreatSphere collects these public feeds directly from their publishers:
 | [The Register Security](https://www.theregister.com/security/) | Security news |
 
 Source status shows the most recent poll attempt and successful response. Public feeds may change, be delayed, or become unavailable. The tracker preserves previously collected records when a feed fails and shows the resulting source state.
+
+## Global Observatory: Activity and Alerts
+
+The **Reports** tab preserves the existing report filters and charts. **Activity** is an independent daily aggregate from [SANS Internet Storm Center / DShield](https://isc.sans.edu/data/), with the provider’s UTC reporting window, last check and last successful refresh. Daily packets reported and distinct IP counts are not confirmed breaches, unique people, or a count of all cyberattacks. No unidentified traffic is plotted as a geographic incident. The feed is queried at most hourly, subject to provider availability and scheduled build delays. Data attribution and license information are shown in the panel.
+
+The **Alerts** tab presents official defensive intelligence from the [CISA Known Exploited Vulnerabilities Catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog). Its aggregate catalog count and publication dates are distinct from incident counts. It links to official guidance and recommends routine protective actions for systems users administer. It attempts catalog refresh about every six hours.
+
+Supplemental source outages retain the last valid dated summaries. Missing values remain unavailable, never fabricated. These additional panels do not change report markers, reported incident counts, or source-health totals.
 
 ## Run a private local preview
 
@@ -66,7 +74,42 @@ The updater merges source-scoped report corrections with the previous snapshot, 
 
 The workflow at `.github/workflows/update-site.yml` builds the website and refreshes its snapshot. It runs after a push to the configured main branch, by manual dispatch, or on its scheduled interval. A scheduled run may start late or be interrupted by GitHub; the browser refreshes the latest successfully published snapshot rather than connecting to an instantaneous attack stream.
 
-The static website checks for newer snapshots while visible, and distinguishes data freshness from the browser's ability to connect. There is no requirement for a hosted relay or always-on user computer.
+The static website checks for newer snapshots while visible. The Record also permits direct browser requests to its public feed, so the tracker can check it between snapshot builds while the page is visible. Direct source health is shown separately, and the original source and publication time remain linked; a failed direct fetch does not erase the archive. A direct report appears only when published and accepted by the incident filter; unavailable location data remains unknown. This is a hybrid best-effort update system, not an instantaneous or comprehensive global attack stream. There is no requirement for a hosted relay or always-on user computer.
+
+## Optional Render free-plan trial
+
+The existing GitHub Pages website continues to show its last published archive.
+A separate Node web service can collect new publicly reported incidents while it is
+running. On Render's free plan the service can sleep after inactivity; the next
+visitor may wait for it to start. At startup it attempts to recover the latest public
+GitHub Pages archive and independently refresh publisher feeds. Reports published
+while sleeping may be missed; no missing data is simulated.
+
+To create the service manually after the update is committed to your repository:
+1. In your Render dashboard choose **New → Web Service**, connect the
+   `HattyHats/Hatty-s-Cyber-Threat` repository and select its main branch.
+2. Choose Node runtime and the **Free** instance type. Set the build command
+   to `npm test` (the project has no npm dependencies), start command to
+   `node server.mjs`, and health check path to `/api/health`.
+3. Set environment variable `HOST=0.0.0.0`. Render supplies `PORT`.
+   Select a supported Node version (22–24; project tested on 24).
+4. Once the service has a verified HTTPS address, test
+   `/api/health` and `/data/snapshot.json` on that address. Do not use an
+   invented service hostname or change the GitHub site until the actual endpoint
+   responds safely.
+5. Enter the verified endpoint with exact `/data/snapshot.json` path in
+   `LIVE_COLLECTOR_URL` in `src/config.js`. Publish that configuration via
+   your normal GitHub update. Leaving it blank keeps the existing site working.
+   The Render service itself can also be opened directly; its website uses
+   its own same-origin report endpoint.
+
+For local development only, a loopback preview can use a query parameter
+`?collector=http://127.0.0.1:4234/data/snapshot.json`. This override is ignored
+on public websites. No cookies or API tokens are sent to the collector.
+The visitor-facing archive and browser-direct publisher feed remain independent
+when the collector is starting, unavailable or delayed. Never use scheduled
+artificial requests to prevent idle sleep. Check Render's current free usage
+limits and paid-plan options in its dashboard before enabling anything billable.
 
 ## License
 

@@ -11,15 +11,22 @@
 
 import http from 'node:http';
 import path from 'node:path';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile, stat, realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { SOURCES } from './server/feeds.mjs';
 import { getTranslationStats } from './server/translate.mjs';
 import { TrackerStore } from './server/tracker.mjs';
+import { fetchDefensiveAlerts, normalizeDefensiveAlerts } from './server/defensive-alerts.mjs';
+import { fetchSensorSummary } from './server/sensor-summary.mjs';
+import { validateSensorSummary } from './src/data/SensorSummary.js';
+import { loadCollectorSeed, seededPollDelay, publicCors, allowPreflight } from './server/hosted-bootstrap.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const HOST = process.env.HOST || '127.0.0.1';
-const PORT = Number(process.env.PORT) || 8090;
+const PORT = process.env.PORT ? Number(process.env.PORT) : 8090;
+if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) throw new Error('PORT must be a valid TCP port');
+const HOSTED = HOST === '0.0.0.0' || HOST === '::';
+const DEV_ORIGIN = process.env.THREATSPHERE_DEV_ORIGIN || null;
 const URL_HOST = HOST === '0.0.0.0' || HOST === '::' ? '127.0.0.1' : HOST;
 
 const MIME_TYPES = {
@@ -44,18 +51,68 @@ const SECURITY_HEADERS = {
   'X-Frame-Options': 'DENY'
 };
 
-const store = new TrackerStore();
+let store = new TrackerStore();
+const collectorPolled = new Set();
+const publishedSourceStates = new Map(store.sourceStatusList().map(source=>[source.id,source]));
+let seedStatus = 'loading';
+let archiveGeneratedAt = null;
+let lastCollectionAt = null;
+let collectorGeneratedAt = null;
+let collectorHasData = false;
 const pollTimers = new Map();
 
 let bootstrapDone = false;
 let shuttingDown = false;
+// These separately labelled panels cannot alter incident counts or maps.
+let defensiveAlerts = normalizeDefensiveAlerts(null);
+let sensorSummary = null;
+let sidePanelTimer = null;
+const sidePanelController = new AbortController();
+const SIDE_PANEL_CHECK_MS = 60 * 60_000;
+
+async function refreshSidePanels({ firstHostedCheck = false } = {}) {
+  if (shuttingDown) return;
+  const options = { signal: sidePanelController.signal };
+  const work = [fetchDefensiveAlerts(defensiveAlerts, options).then(result => { defensiveAlerts = result; })];
+  // Free hosts may sleep and restart repeatedly. Keep the seed's validated
+  // SANS daily aggregate, and don't make another request on each cold start.
+  if (!firstHostedCheck) work.push(fetchSensorSummary(sensorSummary, options).then(result => { sensorSummary = result; }));
+  await Promise.all(work).catch(error => console.warn('[tracker] Independent panel refresh failed:', error.message));
+  if (!shuttingDown) sidePanelTimer = setTimeout(refreshSidePanels, SIDE_PANEL_CHECK_MS);
+}
+
+function restoreSidePanels(snapshot) {
+  defensiveAlerts = normalizeDefensiveAlerts(snapshot?.defensiveAlerts);
+  sensorSummary = validateSensorSummary(snapshot?.sensorSummary);
+}
 
 function currentSnapshot() {
-  return store.getSnapshot({ loading: !bootstrapDone });
+  const loading = seedStatus === 'loading' || (!bootstrapDone && !collectorHasData);
+  const snapshot = store.getSnapshot({ loading });
+  return {
+    ...snapshot,
+    // An HTTP response is not a collection event. Preserve the archive's
+    // original generation until a real collector poll completes.
+    generatedAt: collectorGeneratedAt || snapshot.generatedAt,
+    sources: snapshot.sources.map(source=>({...publishedSourceStates.get(source.id)||source,
+      transport:collectorPolled.has(source.id)?'collector':archiveGeneratedAt?'archive-seed':'collector-awaiting'})),
+    collector:{
+      ready:collectorHasData, bootstrapComplete:bootstrapDone, seedStatus,
+      archiveGeneratedAt,lastCollectionAt
+    },
+    defensiveAlerts:normalizeDefensiveAlerts(defensiveAlerts),sensorSummary
+  };
 }
 
 async function pollAndLog(source, { silent = false } = {}) {
   const result = await store.pollSource(source);
+  collectorPolled.add(source.id);
+  const completedState=store.sourceStatusList().find(state=>state.id===source.id);
+  if (completedState) publishedSourceStates.set(source.id,completedState);
+  lastCollectionAt = new Date().toISOString();
+  // Avoid generation rollback even with small machine-clock differences.
+  if (!collectorGeneratedAt || Date.parse(lastCollectionAt) > Date.parse(collectorGeneratedAt)) collectorGeneratedAt = lastCollectionAt;
+  if (result.ok) collectorHasData = true;
 
   if (!result.ok) {
     console.warn(`[tracker] ${source.id} fetch failed: ${result.error}`);
@@ -111,8 +168,13 @@ async function bootstrap() {
   console.log(`[tracker] Loading ${SOURCES.length} public incident feeds...`);
 
   await Promise.all(SOURCES.map(async (source) => {
-    const result = await pollAndLog(source, { silent: true });
     const state = store.sourceStates.get(source.id);
+    const delay = seededPollDelay(state, source.intervalMs);
+    if (delay > 0) {
+      scheduleSource(source, delay);
+      return;
+    }
+    const result = await pollAndLog(source, { silent: true });
     let nextDelay = source.intervalMs;
     if (!result.ok) {
       nextDelay = Math.max(result.retryAfterMs || 0, Math.min(30_000 * Math.max(1, state.failureCount), 5 * 60_000));
@@ -127,15 +189,42 @@ async function bootstrap() {
   console.log(`[tracker] Translation: ${translationStats.freshlyTranslatedFields} field(s) translated to English, ${translationStats.failures} batch failure(s).`);
 }
 
+async function initialize() {
+  const result=await loadCollectorSeed({
+    localFile:process.env.THREATSPHERE_SEED_FILE || null,
+    defaultLocalFile:path.join(__dirname,'data','snapshot.json'),
+    remote:HOSTED || process.env.THREATSPHERE_SEED_REMOTE==='1'
+  });
+  if (shuttingDown) return;
+  seedStatus=result.status;
+  if (result.snapshot) {
+    try {
+      store=new TrackerStore({previousSnapshot:result.snapshot});
+      for (const source of store.sourceStatusList()) publishedSourceStates.set(source.id,source);
+      archiveGeneratedAt=result.snapshot.generatedAt;
+      collectorGeneratedAt=archiveGeneratedAt;
+      collectorHasData=true;
+      restoreSidePanels(result.snapshot);
+      console.log(`[tracker] Seeded ${store.incidents.size} public reports from ${result.status}.`);
+    } catch {
+      seedStatus='unavailable';
+      console.warn('[tracker] Archive seed could not be restored; polling public sources.');
+    }
+  } else console.log('[tracker] No usable archive seed; polling public sources.');
+  void refreshSidePanels({firstHostedCheck:HOSTED});
+  await bootstrap();
+}
+
 function sendJson(res, statusCode, body) {
   const payload = JSON.stringify(body);
   res.writeHead(statusCode, {
     ...SECURITY_HEADERS,
+    ...(res.collectorCors || {}),
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     'Content-Length': Buffer.byteLength(payload)
   });
-  res.end(payload);
+  res.end(res.req?.method === 'HEAD' ? undefined : payload);
 }
 
 function sendText(res, statusCode, text) {
@@ -185,13 +274,17 @@ async function serveStatic(req, res, pathname) {
   }
 
   try {
-    const info = await stat(filePath);
+    const actualPath = await realpath(filePath);
+    if (!actualPath.startsWith(rootPrefix) || (path.relative(__dirname,actualPath).split(path.sep)[0] !== 'index.html' && !PUBLIC_ROOTS.has(path.relative(__dirname,actualPath).split(path.sep)[0]))) {
+      sendText(res,404,'Not found'); return;
+    }
+    const info = await stat(actualPath);
     if (!info.isFile()) {
       sendText(res, 404, 'Not found');
       return;
     }
 
-    const data = await readFile(filePath);
+    const data = await readFile(actualPath);
     const extension = path.extname(filePath).toLowerCase();
     res.writeHead(200, {
       ...SECURITY_HEADERS,
@@ -208,34 +301,50 @@ async function serveStatic(req, res, pathname) {
 
 const server = http.createServer(async (req, res) => {
   try {
+    if (!req.url?.startsWith('/') || req.url.startsWith('//')) {
+      sendText(res,400,'Bad request'); return;
+    }
+    const url = new URL(req.url, `http://${URL_HOST}:${PORT}`);
+    const apiPath = ['/data/snapshot.json','/api/incidents','/api/health'].includes(url.pathname);
+    if (apiPath) {
+      const cors=publicCors(req.headers.origin,DEV_ORIGIN);
+      res.collectorCors=cors.headers;
+      if (!cors.allowed) { sendJson(res,403,{error:'Origin is not allowed'}); return; }
+      if (req.method==='OPTIONS') {
+        if (!allowPreflight(req)) { sendJson(res,405,{error:'Read-only API'}); return; }
+        res.writeHead(204,{...SECURITY_HEADERS,...cors.headers,
+          'Access-Control-Allow-Methods':'GET, HEAD, OPTIONS',
+          'Access-Control-Allow-Headers':'Accept','Access-Control-Max-Age':'600'});
+        res.end(); return;
+      }
+    }
+
     if (req.method !== 'GET' && req.method !== 'HEAD') {
-      res.writeHead(405, { ...SECURITY_HEADERS, Allow: 'GET, HEAD' });
+      res.writeHead(405, { ...SECURITY_HEADERS, ...(res.collectorCors||{}), Allow: apiPath?'GET, HEAD, OPTIONS':'GET, HEAD' });
       res.end('Method not allowed');
       return;
     }
 
-    const url = new URL(req.url || '/', `http://${URL_HOST}:${PORT}`);
-
-    // Live data for the local server. GitHub Pages serves the static file
-    // generated by scripts/update-data.mjs at this same path.
-    if (url.pathname === '/data/snapshot.json') {
+    if (url.pathname === '/data/snapshot.json' || url.pathname === '/api/incidents') {
       sendJson(res, 200, currentSnapshot());
       return;
     }
 
-    if (url.pathname === '/api/incidents') {
-      sendJson(res, 200, currentSnapshot());
-      return;
-    }
-
+    // Liveness is HTTP 200 even during start or publisher failure; ready and
+    // genuine source timestamps are independent operational status.
     if (url.pathname === '/api/health') {
       const snapshot = currentSnapshot();
       sendJson(res, 200, {
         ok: true,
+        ready:snapshot.collector.ready,
         loading: snapshot.loading,
         incidents: snapshot.stats.total,
         sourcesOnline: snapshot.stats.sourcesOnline,
-        sourcesTotal: snapshot.stats.sourcesTotal
+        sourcesTotal: snapshot.stats.sourcesTotal,
+        collectorSourcesPolled:collectorPolled.size,
+        collectorSourcesOnline:snapshot.sources.filter(source=>source.transport==='collector' && source.status==='online').length,
+        generatedAt:snapshot.generatedAt,
+        collector:snapshot.collector
       });
       return;
     }
@@ -265,7 +374,11 @@ server.on('error', (error) => {
 server.listen(PORT, HOST, () => {
   const address = HOST === '0.0.0.0' || HOST === '::' ? `port ${PORT} on all network interfaces` : `http://${HOST}:${PORT}`;
   console.log(`[tracker] ThreatSphere 3D tracker running at ${address}`);
-  bootstrap();
+  void initialize().catch(error=>{
+    console.error('[tracker] Collector initialization error:',error.message);
+    if (seedStatus==='loading') seedStatus='unavailable';
+    void bootstrap().catch(err=>console.error('[tracker] Collection unavailable:',err.message));
+  });
 });
 
 function shutdown(signal) {
@@ -273,6 +386,8 @@ function shutdown(signal) {
   shuttingDown = true;
   console.log(`\n[tracker] ${signal} received, shutting down...`);
   for (const timer of pollTimers.values()) clearTimeout(timer);
+  clearTimeout(sidePanelTimer);
+  sidePanelController.abort();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 1500).unref();
 }

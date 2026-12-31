@@ -279,6 +279,7 @@ export class TelemetryFeed {
       <div class="feed-item-top">
         <span class="feed-badge ${meta.badgeClass}">${escapeHtml(incident.typeLabel || meta.label)}</span>
         <span class="feed-source">${escapeHtml(sourceName)}</span>
+        ${incident.source?.retrieval === 'browser-direct' ? '<span class="feed-direct" title="Retrieved directly from the publisher in this browser">DIRECT</span>' : incident.source?.retrieval === 'remote-collector' ? '<span class="feed-direct" title="Retrieved by the hosted report collector">COLLECTOR</span>' : ''}
         ${translationTag}
         <span class="feed-time" data-timestamp="${escapeHtml(incident.reportedAt || '')}" title="${escapeHtml(formatUTCDateTime(incident.reportedAt))}">${escapeHtml(formatRelativeTime(incident.reportedAt))}</span>
       </div>

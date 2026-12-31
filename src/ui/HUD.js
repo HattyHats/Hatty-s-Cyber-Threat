@@ -158,6 +158,9 @@ export class HUDController {
     this.connectionState = 'connecting';
     this.loading = true;
     this.requestState = {};
+    this.directFeed = null;
+    this.directOnly = 0;
+    this.collector = null;
     this._healthRenderKey = null;
     this._lastHour = null;
 
@@ -410,9 +413,15 @@ export class HUDController {
           <button type="button" class="source-health-close" aria-label="Close source health">✕</button>
         </header>
         <div class="source-health-body">
-          <p class="source-health-note">A downloaded snapshot is not a live attack stream. The site checks for newly published data regularly; GitHub Pages is scheduled to generate snapshots about every five minutes, but updates may be delayed. A source is current only when its most recent successful check is less than 15 minutes old.</p>
+          <p class="source-health-note">A downloaded snapshot is not a live attack stream. GitHub Pages is scheduled to generate snapshots about every five minutes, but updates may be delayed. Some public publisher feeds can also be checked directly in your browser. Source status reflects the most recent real check, not the time an incident occurred.</p>
           <div class="source-health-overview"></div>
-          <h3>Feed coverage</h3>
+          <section class="source-health-collector-block" hidden>
+            <h3>Hosted report collector</h3>
+            <div class="source-health-row source-health-collector"></div>
+          </section>
+          <h3>Direct publisher refresh</h3>
+          <div class="source-health-row source-health-direct"></div>
+          <h3>Snapshot feed coverage</h3>
           <div class="source-health-list" aria-label="Individual source status"></div>
           <p class="source-health-note">Report totals count published entries, including separately labeled unverified claims and potentially multiple reports of one event. They are not a worldwide attack count or proof that an allegation is true.</p>
         </div>
@@ -421,6 +430,9 @@ export class HUDController {
     this.healthDialog = dialog;
     this.healthOverview = dialog.querySelector('.source-health-overview');
     this.healthList = dialog.querySelector('.source-health-list');
+    this.healthDirect = dialog.querySelector('.source-health-direct');
+    this.healthCollectorBlock = dialog.querySelector('.source-health-collector-block');
+    this.healthCollector = dialog.querySelector('.source-health-collector');
     dialog.querySelector('.source-health-close').addEventListener('click', () => dialog.close());
     dialog.addEventListener('close', () => {
       for (const button of this.healthButtons) button.setAttribute('aria-expanded', 'false');
@@ -459,6 +471,19 @@ export class HUDController {
     this._updateFeedIndicator();
   }
 
+  updateCollector(state = null) {
+    this.collector = state;
+    this._healthRenderKey = null;
+    this._updateFeedIndicator();
+  }
+
+  updateDirect(state = null, directOnly) {
+    this.directFeed = state;
+    if (Number.isSafeInteger(directOnly) && directOnly >= 0) this.directOnly = directOnly;
+    this._healthRenderKey = null;
+    this._updateFeedIndicator();
+  }
+
   setLoading(isLoading) {
     this.loading = Boolean(isLoading);
     this._updateFeedIndicator();
@@ -475,9 +500,62 @@ export class HUDController {
 
     const now = Date.now();
     const health = deriveSourceHealth(this.sources, this.generatedAt, now, this.connectionState, this.loading);
-    const [label, short, dotClass, modeClass] = HEALTH_LABELS[health.status];
-    const desktopText = health.total && ['current', 'partial'].includes(health.status)
-      ? `${label} · ${health.fresh}/${health.total}` : label;
+    let [label, short, dotClass, modeClass] = HEALTH_LABELS[health.status];
+    const directSuccess = reportTimestamp(this.directFeed?.lastSuccessAt);
+    const directCurrent = this.directFeed?.status === 'online' && directSuccess !== null &&
+      directSuccess <= now + CLOCK_SKEW_MS && now - directSuccess < STALE_AFTER_MS;
+    if (directCurrent && health.status !== 'current') {
+      label = 'DIRECT FEED CURRENT · ARCHIVE ' + (health.snapshotStale ? 'STALE' : 'PARTIAL');
+      short = 'DIRECT';
+      dotClass = 'yellow';
+      modeClass = 'mode-degraded';
+    }
+    const collector = this.collector;
+    const collectorEnabled = collector?.enabled === true;
+    const collectorSuccess = reportTimestamp(collector?.lastSuccessAt);
+    const collectorFailure = reportTimestamp(collector?.lastErrorAt);
+    const collectorFresh = collectorEnabled && (collector?.status === 'online' || (collector?.status === 'degraded' && collector?.active)) &&
+      collectorSuccess !== null && (collectorFailure === null || collectorFailure <= collectorSuccess) &&
+      collectorSuccess <= now + CLOCK_SKEW_MS && now - collectorSuccess < STALE_AFTER_MS;
+    const actualCollectorSources = Array.isArray(collector?.sources) ? collector.sources.map(source =>
+      source.transport === 'collector' ? source : { ...source, status:'connecting', lastSuccessAt:null, lastAttemptAt:null, lastErrorAt:null }
+    ) : [];
+    const collectorHealth = collectorEnabled && actualCollectorSources.length
+      ? deriveSourceHealth(actualCollectorSources, collector.generatedAt, now, collectorFresh ? 'live' : 'reconnecting', false) : null;
+    const collectorCurrent = collectorFresh && collector?.status === 'online' && collectorHealth?.status === 'current';
+    const collectorNote = document.getElementById('intel-collector-status');
+    if (collectorNote) {
+      collectorNote.hidden = !collectorEnabled;
+      if (collectorEnabled) {
+        let note;
+        if (collectorCurrent) note = 'Hosted collector current · ' + collectorHealth.fresh + '/' + collectorHealth.total + ' feeds checked recently.';
+        else if (collectorFresh) note = 'Hosted collector connected · some source data is delayed or unavailable.';
+        else if (collector?.status === 'connecting') note = 'Connecting to hosted collector · showing available GitHub reports while it wakes.';
+        else note = 'Hosted collector unavailable or delayed · retaining available reports and retrying.';
+        if (collectorNote.textContent !== note) collectorNote.textContent = note;
+        collectorNote.dataset.status = collectorCurrent ? 'current' : 'degraded';
+      }
+    }
+    if (collectorEnabled) {
+      if (collectorCurrent) { label = 'COLLECTOR CURRENT'; short = 'COLLECTOR'; dotClass = 'green'; modeClass = 'mode-live'; }
+      else if (collectorFresh) { label = 'COLLECTOR CONNECTED · SOURCE DATA PARTIAL'; short = 'PARTIAL'; dotClass = 'yellow'; modeClass = 'mode-degraded'; }
+      else if (collector?.status === 'connecting') { label = 'COLLECTOR CONNECTING · SAVED REPORTS'; short = 'WAKING'; dotClass = 'yellow'; modeClass = 'mode-degraded'; }
+      else { label = 'COLLECTOR DELAYED · FALLBACK DATA'; short = 'FALLBACK'; dotClass = 'yellow'; modeClass = 'mode-degraded'; }
+    }
+    const viewedHealth = collectorFresh && collectorHealth ? collectorHealth : health;
+    const labelEl = document.getElementById('fresh-source-label');
+    if (labelEl) labelEl.textContent = collectorFresh && collectorHealth ? 'FRESH COLLECTOR SOURCES' : 'FRESH SNAPSHOT SOURCES';
+    const directStatus = directCurrent ? 'current'  : this.directFeed?.status === 'online' ? 'stale' : this.directFeed?.status || 'connecting';
+    const directNote = document.getElementById('intel-direct-status');
+    if (directNote) {
+      const text = !this.directFeed ? 'Direct report feed: checking…'
+        : directCurrent ? 'Direct publisher refresh current · ' + formatUTCDateTime(directSuccess) + ' · ' + this.directOnly + ' additional session report' + (this.directOnly === 1 ? '' : 's')
+        : 'Direct publisher refresh: ' + (directStatus === 'stale' ? 'last check is stale' : directStatus === 'offline' || directStatus === 'degraded' ? 'last check unavailable' : 'checking…') + (directSuccess !== null ? ' · Last success ' + formatUTCDateTime(directSuccess) : '');
+      if (directNote.textContent !== text) directNote.textContent = text;
+      directNote.dataset.status = directCurrent ? 'current' : directStatus === 'connecting' ? 'connecting' : 'degraded';
+    }
+    const desktopText = viewedHealth.total && (collectorCurrent || (!collectorEnabled && ['current','partial'].includes(health.status)))
+      ? `${label} · ${viewedHealth.fresh}/${viewedHealth.total}` : label;
     for (const button of this.healthButtons || [indicator]) {
       const mobile = button.id === 'source-health-mobile';
       const buttonClass = `feed-indicator ${mobile ? 'source-health-mobile ' : ''}${modeClass}`;
@@ -493,19 +571,19 @@ export class HUDController {
 
     const count = this.elements.sourcesOnlineEl;
     if (count) {
-      const display = `${health.fresh} / ${health.total}`;
+      const display = `${viewedHealth.fresh} / ${viewedHealth.total}`;
       if (count.textContent !== display) count.textContent = display;
-      count.style.color = health.total && health.fresh === health.total ? '#00ff9d' : health.fresh ? '#ffcc00' : '#ff0055';
-      count.title = 'Sources with a successful recent check in the downloaded snapshot';
+      count.style.color = viewedHealth.total && viewedHealth.fresh === viewedHealth.total ? '#00ff9d' : viewedHealth.fresh ? '#ffcc00' : '#ff0055';
+      count.title = 'Sources with a successful recent check in the selected data source';
     }
     const last = this.elements.lastSyncEl;
     if (last) {
-      last.textContent = health.lastSuccessMs === null ? '—' : formatClockUTC(health.lastSuccessMs);
-      last.title = displayTime(health.lastSuccessMs, now);
+      last.textContent = viewedHealth.lastSuccessMs === null ? '—' : formatClockUTC(viewedHealth.lastSuccessMs);
+      last.title = displayTime(viewedHealth.lastSuccessMs, now);
     }
 
     if (this.healthDialog?.open) {
-      const renderKey = `${Math.floor(now / 60_000)}|${health.status}|${health.checked.map(entry => entry.status).join(',')}`;
+      const renderKey = `${Math.floor(now / 60_000)}|${health.status}|${health.checked.map(entry => entry.status).join(',')}|${directStatus}|${directSuccess}|${collector?.status}|${collectorSuccess}|${collectorHealth?.status}`;
       if (renderKey !== this._healthRenderKey) {
         this._healthRenderKey = renderKey;
         this._renderSourceHealth(health, now);
@@ -535,6 +613,44 @@ export class HUDController {
       </dl>
       <p class="source-health-note">${escapeHtml(transportLabel)} ${health.snapshotStale ? 'Snapshot is 15 minutes old or older.' : ''}</p>`;
 
+    const collector = this.collector;
+    if (this.healthCollectorBlock) this.healthCollectorBlock.hidden = collector?.enabled !== true;
+    if (this.healthCollector && collector?.enabled) {
+      const lastSuccess = reportTimestamp(collector.lastSuccessAt);
+      const lastAttempt = reportTimestamp(collector.lastAttemptAt);
+      const lastError = reportTimestamp(collector.lastErrorAt);
+      const current = (collector.status === 'online' || (collector.status === 'degraded' && collector.active)) &&
+        lastSuccess !== null && (lastError === null || lastError <= lastSuccess) && lastSuccess <= now + CLOCK_SKEW_MS && now - lastSuccess < STALE_AFTER_MS;
+      const actualSources = Array.isArray(collector.sources) ? collector.sources.map(source =>
+        source.transport === 'collector' ? source : {...source,status:'connecting',lastSuccessAt:null,lastAttemptAt:null,lastErrorAt:null}
+      ) : [];
+      const h = deriveSourceHealth(actualSources, collector.generatedAt, now, current ? 'live' : 'reconnecting', false);
+      const rows = h.checked.map(item => `<div class="collector-source-row"><span>${escapeHtml(item.source?.label || item.source?.name || 'Public source')}</span><span class="source-health-badge is-${item.status}">${escapeHtml(item.source?.transport === 'archive-seed' ? 'ARCHIVE SEED' : item.label)}</span></div>`).join('');
+      this.healthCollector.innerHTML = `
+        <div class="source-health-row-head"><h4>Render report collector</h4><span class="source-health-badge is-${current && h.status === 'current' ? 'fresh' : 'stale'}">${current ? 'CONNECTED' : collector.status === 'connecting' ? 'CONNECTING' : 'DELAYED'}</span></div>
+        <dl class="source-health-metadata">
+          <div><dt>Latest request</dt><dd>${escapeHtml(displayTime(lastAttempt,now))}</dd></div>
+          <div><dt>Latest successful download</dt><dd>${escapeHtml(displayTime(lastSuccess,now))}</dd></div>
+          <div><dt>Collector snapshot generated</dt><dd>${escapeHtml(displayTime(h.generatedMs,now))}</dd></div>
+          <div><dt>Recently checked sources</dt><dd>${h.fresh} / ${h.total}</dd></div>
+        </dl>
+        <p class="source-health-note">If the free collector sleeps, the GitHub archive and direct publisher feed remain available. New reports can be missed during sleep; a successful download does not establish attack timing.</p>
+        <div class="collector-source-list">${rows}</div>`;
+    }
+    const direct = this.directFeed;
+    if (this.healthDirect) {
+      const success = reportTimestamp(direct?.lastSuccessAt);
+      const attempt = reportTimestamp(direct?.lastAttemptAt);
+      const fresh = direct?.status === 'online' && success !== null && success <= now + CLOCK_SKEW_MS && now - success < STALE_AFTER_MS;
+      const label = fresh ? 'CURRENT' : direct?.status === 'online' ? 'STALE' : direct?.status === 'degraded' || direct?.status === 'offline' ? 'UNAVAILABLE' : 'NOT CONFIRMED';
+      this.healthDirect.innerHTML = `
+        <div class="source-health-row-head"><h4>${escapeHtml(direct?.name || 'The Record')} · browser-direct</h4><span class="source-health-badge is-${fresh ? 'fresh' : 'stale'}">${label}</span></div>
+        <dl class="source-health-metadata">
+          <div><dt>Direct check attempt</dt><dd>${escapeHtml(displayTime(attempt, now))}</dd></div>
+          <div><dt>Direct check success</dt><dd>${escapeHtml(displayTime(success, now))}</dd></div>
+        </dl>
+        <p class="source-health-note">${this.directOnly} additional report${this.directOnly === 1 ? '' : 's'} in this browser session. Direct checks can find newly published reports between snapshot builds. They do not refresh other sources, and publication is not the time of an attack.</p>`;
+    }
     this.healthList.innerHTML = health.checked.length ? health.checked.map(({ source, status, label, attempt, success, errorAt }) => {
       const included = Number.isFinite(source?.accepted) ? String(source.accepted) : 'Not recorded';
       const errorMessage = typeof source?.lastError === 'string' && source.lastError.trim()

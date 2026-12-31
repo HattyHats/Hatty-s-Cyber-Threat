@@ -15,6 +15,8 @@ import { fileURLToPath } from 'node:url';
 import { SOURCES } from '../server/feeds.mjs';
 import { TranslationService } from '../server/translate.mjs';
 import { TrackerStore, MAX_STORED_INCIDENTS, validateSnapshot } from '../server/tracker.mjs';
+import { fetchDefensiveAlerts } from '../server/defensive-alerts.mjs';
+import { fetchSensorSummary } from '../server/sensor-summary.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -131,6 +133,12 @@ async function main() {
   const translator = new TranslationService();
   const store = new TrackerStore({ previousSnapshot: previous, translator });
   console.log(`[update] Polling ${SOURCES.length} public incident feeds...`);
+  // Defensive guidance and aggregate sensor observations are independent
+  // of the report inventory. Each helper applies its own upstream throttle.
+  const sidePanels = Promise.all([
+    fetchDefensiveAlerts(previous?.defensiveAlerts),
+    fetchSensorSummary(previous?.sensorSummary)
+  ]);
   const results = await store.pollAll({ now: new Date() });
 
   for (let index = 0; index < SOURCES.length; index += 1) {
@@ -151,6 +159,7 @@ async function main() {
   }
 
   const snapshot = store.getSnapshot({ loading: false });
+  [snapshot.defensiveAlerts, snapshot.sensorSummary] = await sidePanels;
   const okCount = results.filter((result) => result.ok).length;
   if (okCount === 0 && snapshot.stats.total === 0) {
     throw new Error('All feeds failed and there is no previous report data to publish.');

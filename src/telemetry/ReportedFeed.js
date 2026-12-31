@@ -7,6 +7,12 @@
  */
 
 import { reportTimestamp } from '../ui/format.js';
+import { DIRECT_SOURCE, createDirectState, parseDirectXml, normalizeDirectItems, readDirectXml,
+  updateDirectOverlay, directIdentity, mergeDirectArchive } from './DirectReportedFeed.js';
+import { resolveCollectorUrl, createCollectorState, readCollectorJson, collectorSnapshotReady,
+  collectorSourceCurrent, updateCollectorOverlay, rememberCollectorKeys, identifyCollectorNewReports,
+  mergeCollectorArchive, COLLECTOR_INTERVAL_MS, COLLECTOR_TIMEOUT_MS, COLLECTOR_MAX_RETRY_MS
+} from './RemoteCollector.js';
 
 const CLOCK_SKEW_MS = 60_000;
 const SOURCE_STATES = new Set(['online', 'degraded', 'offline', 'connecting']);
@@ -122,6 +128,35 @@ export class ReportedIncidentsAdapter {
     this.lastAttemptAt = null;
     this.lastSuccessAt = null;
     this.lastErrorAt = null;
+
+    this.directEnabled = options.directEnabled ?? (
+      typeof window !== 'undefined' && typeof globalThis.DOMParser === 'function' && Boolean(globalThis.crypto?.subtle));
+    this.directFetchImpl = typeof options.directFetchImpl === 'function' ? options.directFetchImpl :
+      (...args)=>globalThis.fetch(...args);
+    this.directParse = typeof options.directParse === 'function' ? options.directParse : parseDirectXml;
+    this.directIntervalMs = DIRECT_SOURCE.intervalMs;
+    this.directTimer = null;
+    this.directController = null;
+    this.directState = createDirectState();
+    this.directOverlay = new Map();
+    this.directKnown = new Set();
+    this.directHasLoaded = false;
+    this.latestArchive = null;
+
+    this.collectorUrl = resolveCollectorUrl(options.collectorUrl, options.pageHostname);
+    this.collectorState = createCollectorState(this.collectorUrl);
+    this.collectorFetchImpl = typeof options.collectorFetchImpl === 'function' ? options.collectorFetchImpl :
+      (...args)=>globalThis.fetch(...args);
+    this.collectorTimer = null;
+    this.collectorController = null;
+    this.collectorNextAt = 0;
+    this.collectorFailures = 0;
+    this.collectorHasLoaded = false;
+    this.collectorLatest = null;
+    this.collectorOverlay = new Map();
+    this.collectorKnown = new Set();
+    this.collectorTimeoutMs = Number.isFinite(options.collectorTimeoutMs) && options.collectorTimeoutMs > 0
+      ? Math.min(options.collectorTimeoutMs,COLLECTOR_TIMEOUT_MS) : COLLECTOR_TIMEOUT_MS;
   }
 
   on(event, callback) {
@@ -170,6 +205,9 @@ export class ReportedIncidentsAdapter {
       document.addEventListener('visibilitychange', this.visibilityHandler);
     }
     this._refresh();
+    this._resumeDirect();
+    this._emitCollector();
+    this._resumeCollector();
   }
 
   _cancelWork() {
@@ -185,6 +223,8 @@ export class ReportedIncidentsAdapter {
   stop() {
     this.isRunning = false;
     this._cancelWork();
+    this._cancelDirect();
+    this._cancelCollector();
     if (this.visibilityHandler && typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.visibilityHandler);
       this.visibilityHandler = null;
@@ -196,9 +236,13 @@ export class ReportedIncidentsAdapter {
     if (!this.isRunning) return;
     if (this._isHidden()) {
       this._cancelWork();
+      this._cancelDirect();
+      this._cancelCollector();
       return;
     }
     this._refresh();
+    this._resumeDirect();
+    this._resumeCollector();
   }
 
   _schedule(delay) {
@@ -206,6 +250,257 @@ export class ReportedIncidentsAdapter {
     this.timer = null;
     if (!this.isRunning || this._isHidden()) return;
     this.timer = setTimeout(() => this._refresh(), delay);
+  }
+
+  _emitDirect() {
+    this._emit('direct', {...this.directState});
+  }
+
+  _cancelDirect() {
+    clearTimeout(this.directTimer);
+    this.directTimer = null;
+    const controller = this.directController;
+    this.directController = null;
+    controller?.abort();
+  }
+
+  _scheduleDirect(delay) {
+    clearTimeout(this.directTimer);
+    this.directTimer = null;
+    if (!this.directEnabled || !this.isRunning || this._isHidden()) return;
+    this.directTimer = setTimeout(()=>this._refreshDirect(), Math.max(0, delay));
+  }
+
+  _resumeDirect() {
+    if (!this.directEnabled || !this.isRunning || this._isHidden() || this.directController) return;
+    const previous = Date.parse(this.directState.lastAttemptAt || '');
+    const wait = Number.isFinite(previous) ? this.directIntervalMs - (this.now()-previous) : 0;
+    if (wait > 0) this._scheduleDirect(wait);
+    else this._refreshDirect();
+  }
+
+  _publishMerged(directNewIds = [], collectorNewIds = []) {
+    if (this.collectorUrl) {
+      const haveArchive = this.latestArchive && !this.latestArchive.loading;
+      if (haveArchive || this.collectorHasLoaded || this.directHasLoaded) {
+        this._emit('snapshot', mergeCollectorArchive(
+          this.latestArchive,this.collectorOverlay,this.collectorLatest,this.collectorState,
+          this.directOverlay,this.directState,this.directEnabled,collectorNewIds,directNewIds,this.now()
+        ));
+      } else if (this.latestArchive) {
+        this._emit('snapshot',{...this.latestArchive,collectorState:{...this.collectorState},
+          ...(this.directEnabled ? {directFeed:{...this.directState}} : {})});
+      }
+      return;
+    }
+    if (!this.directEnabled) {
+      if (this.latestArchive) this._emit('snapshot', this.latestArchive);
+      return;
+    }
+    if (!this.latestArchive || this.latestArchive.loading) {
+      // The direct feed can be useful even if the archive is temporarily
+      // unavailable; retain its distinct null archive timestamp and coverage.
+      if (this.directHasLoaded) this._emit('snapshot', mergeDirectArchive(null, this.directOverlay, this.directState, directNewIds, this.now()));
+      else if (this.latestArchive) this._emit('snapshot',{...this.latestArchive,directFeed:{...this.directState}});
+      return;
+    }
+    this._emit('snapshot', mergeDirectArchive(this.latestArchive, this.directOverlay, this.directState, directNewIds, this.now()));
+  }
+
+  async _refreshDirect() {
+    if (!this.directEnabled || !this.isRunning || this._isHidden() || this.directController) return;
+    clearTimeout(this.directTimer);
+    this.directTimer = null;
+    const attempt = this.now();
+    const priorAttempt = Date.parse(this.directState.lastAttemptAt || '');
+    if (Number.isFinite(priorAttempt) && attempt-priorAttempt < this.directIntervalMs) {
+      this._scheduleDirect(this.directIntervalMs - (attempt-priorAttempt));
+      return;
+    }
+    const controller = new AbortController();
+    this.directController = controller;
+    const timeout = setTimeout(()=>controller.abort(), DIRECT_SOURCE.timeoutMs);
+    this.directState.lastAttemptAt = new Date(attempt).toISOString();
+    this._emitDirect();
+    try {
+      const response = await this.directFetchImpl(DIRECT_SOURCE.url, {
+        mode:'cors',credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',cache:'no-store',
+        headers:{Accept:'application/rss+xml, application/atom+xml, application/xml, text/xml'},
+        signal:controller.signal
+      });
+      if (!response.ok) throw new Error(`Publisher HTTP ${response.status}`);
+      const xml = await readDirectXml(response);
+      const items = this.directParse(xml);
+      const retrievedAt = this.now();
+      const normalized = await normalizeDirectItems(items, retrievedAt);
+      if (!this.isRunning || this._isHidden() || this.directController !== controller) return;
+      if (controller.signal.aborted) throw new Error('Direct feed request timed out');
+      const priorSuccess = Date.parse(this.directState.lastSuccessAt || '');
+      const archiveKeys = new Set((this.latestArchive?.incidents || []).map(directIdentity).filter(Boolean));
+      const newcomers = [];
+      for (const incident of normalized.incidents) {
+        const key = directIdentity(incident);
+        const published = Date.parse(incident.reportedAt || '');
+        if (this.directHasLoaded && !this.directKnown.has(key) && !this.directOverlay.has(key) && !archiveKeys.has(key) &&
+            Number.isFinite(priorSuccess) && Number.isFinite(published) &&
+            published >= priorSuccess && published <= retrievedAt) newcomers.push(incident.id);
+        this.directKnown.add(key);
+      }
+      // Keep dedup knowledge bounded without announcing already-retained reports.
+      while(this.directKnown.size>1200) this.directKnown.delete(this.directKnown.values().next().value);
+      const signature = JSON.stringify([...this.directOverlay.values()].map(i=>[i.id,i.title,i.summary,i.reportedAt]));
+      this.directOverlay = updateDirectOverlay(this.directOverlay, normalized.incidents);
+      const nextSignature = JSON.stringify([...this.directOverlay.values()].map(i=>[i.id,i.title,i.summary,i.reportedAt]));
+      const first = !this.directHasLoaded;
+      this.directHasLoaded = true;
+      this.directState = {...this.directState,status:'online',lastSuccessAt:new Date(retrievedAt).toISOString(),
+        lastErrorAt:null,lastError:null,itemCount:normalized.itemCount,accepted:normalized.accepted};
+      this._emitDirect();
+      if (first || signature!==nextSignature) this._publishMerged(newcomers);
+    } catch (error) {
+      if (!this.isRunning || this._isHidden() || this.directController !== controller) return;
+      this.directState = {...this.directState,status:this.directHasLoaded?'degraded':'offline',
+        lastErrorAt:new Date(this.now()).toISOString(),
+        lastError:controller.signal.aborted?'Publisher request timed out':'Could not refresh the publisher feed; retained data is unchanged.'};
+      this._emitDirect();
+    } finally {
+      clearTimeout(timeout);
+      if (this.directController === controller) {
+        this.directController = null;
+        this._scheduleDirect(Math.max(0,this.directIntervalMs-(this.now()-attempt)));
+      }
+    }
+  }
+
+  _emitCollector() {
+    this._emit('collector',{...this.collectorState,sources:[...this.collectorState.sources]});
+  }
+
+  _cancelCollector() {
+    clearTimeout(this.collectorTimer);
+    this.collectorTimer = null;
+    const controller = this.collectorController;
+    this.collectorController = null;
+    controller?.abort();
+  }
+
+  _scheduleCollector(delay) {
+    clearTimeout(this.collectorTimer);
+    this.collectorTimer = null;
+    if (!this.collectorUrl || !this.isRunning || this._isHidden()) return;
+    this.collectorTimer = setTimeout(()=>this._refreshCollector(), Math.max(0,delay));
+  }
+
+  _resumeCollector() {
+    if (!this.collectorUrl || !this.isRunning || this._isHidden() || this.collectorController) return;
+    const wait = this.collectorNextAt - this.now();
+    if (wait > 0) this._scheduleCollector(wait);
+    else this._refreshCollector();
+  }
+
+  async _refreshCollector() {
+    if (!this.collectorUrl || !this.isRunning || this._isHidden() || this.collectorController) return;
+    clearTimeout(this.collectorTimer);
+    this.collectorTimer = null;
+    const attempt = this.now();
+    if (attempt < this.collectorNextAt) {
+      this._scheduleCollector(this.collectorNextAt - attempt);
+      return;
+    }
+    const controller = new AbortController();
+    this.collectorController = controller;
+    const timeout = setTimeout(()=>controller.abort(),this.collectorTimeoutMs);
+    // Avoid a tab repeatedly waking the collector via visibility toggling.
+    this.collectorNextAt = attempt + COLLECTOR_INTERVAL_MS;
+    this.collectorState = {...this.collectorState,lastAttemptAt:new Date(attempt).toISOString()};
+    this._emitCollector();
+    try {
+      const response = await this.collectorFetchImpl(this.collectorUrl,{
+        mode:'cors',credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',cache:'no-store',
+        headers:{Accept:'application/json'},signal:controller.signal
+      });
+      if (!response.ok) throw new Error('Collector HTTP error');
+      const raw = await readCollectorJson(response);
+      if (!this.isRunning || this._isHidden() || this.collectorController !== controller) return;
+      if (controller.signal.aborted) throw new Error('Collector response timed out');
+      const now = this.now();
+      if (!Array.isArray(raw?.incidents) || raw.incidents.length > 1000 ||
+          !Array.isArray(raw?.sources) || raw.sources.length > 100) {
+        throw new Error('Invalid collector response');
+      }
+      const payload = validateSnapshot(raw,now);
+      if (!collectorSnapshotReady(payload,now)) {
+        // A real hosted service may still be waking or seeding from the
+        // archive. Do not treat that seed as a fresh poll or replace reports.
+        const meta = payload.collector;
+        const legitimatePending = typeof meta?.ready === 'boolean' && typeof meta?.bootstrapComplete === 'boolean' &&
+          (!meta.ready || !meta.bootstrapComplete || meta.lastCollectionAt === null || payload.loading);
+        if (legitimatePending) {
+          this.collectorState = {...this.collectorState,
+            status:this.collectorHasLoaded?'degraded':'connecting',active:false,ready:false,
+            seedStatus:typeof meta.seedStatus === 'string' ? meta.seedStatus : this.collectorState.seedStatus,
+            archiveGeneratedAt:typeof meta.archiveGeneratedAt === 'string' ? meta.archiveGeneratedAt : this.collectorState.archiveGeneratedAt,
+            lastErrorAt:null,lastError:'Collector is waking or waiting for its first completed collection.'};
+          this.collectorFailures = 0;
+          this._emitCollector();
+          return;
+        }
+        throw new Error('Collector readiness could not be established');
+      }
+      const generation = reportTimestamp(payload.generatedAt);
+      const previousGeneration = reportTimestamp(this.collectorLatest?.generatedAt);
+      if (previousGeneration !== null && generation < previousGeneration) {
+        throw new Error('Older collector snapshot');
+      }
+      const previousSuccess = this.collectorState.lastSuccessAt;
+      const newcomers = identifyCollectorNewReports(payload.incidents,{
+        known:this.collectorKnown,archive:this.latestArchive,directOverlay:this.directOverlay,
+        collectorOverlay:this.collectorOverlay,previousSuccessAt:previousSuccess,now,hasLoaded:this.collectorHasLoaded
+      });
+      rememberCollectorKeys(this.collectorKnown,payload.incidents);
+      const oldFingerprint = JSON.stringify([this.collectorLatest?.generatedAt,this.collectorLatest?.sources,
+        this.collectorLatest?.sensorSummary,this.collectorLatest?.defensiveAlerts]);
+      const nextFingerprint = JSON.stringify([payload.generatedAt,payload.sources,payload.sensorSummary,payload.defensiveAlerts]);
+      const first = !this.collectorHasLoaded;
+      if (first || generation !== previousGeneration) {
+        this.collectorOverlay = updateCollectorOverlay(this.collectorOverlay,payload.incidents,now);
+      }
+      this.collectorLatest = payload;
+      this.collectorHasLoaded = true;
+      this.collectorFailures = 0;
+      const fresh = payload.sources.filter(source=>collectorSourceCurrent(source,generation,now)).length;
+      this.collectorState = {...this.collectorState,
+        status:fresh > 0 && fresh === payload.sources.length ? 'online' : 'degraded',
+        ready:true,active:fresh>0,lastSuccessAt:new Date(now).toISOString(),
+        lastErrorAt:null,lastError:null,generatedAt:payload.generatedAt,
+        lastCollectionAt:payload.collector.lastCollectionAt,
+        archiveGeneratedAt:payload.collector.archiveGeneratedAt || null,
+        seedStatus:payload.collector.seedStatus || null,
+        sources:payload.sources,accepted:payload.incidents.length,retained:this.collectorOverlay.size
+      };
+      this._emitCollector();
+      if (first || oldFingerprint!==nextFingerprint || generation!==previousGeneration) this._publishMerged([],newcomers);
+    } catch (error) {
+      if (!this.isRunning || this._isHidden() || this.collectorController !== controller) return;
+      this.collectorFailures = Math.min(8,this.collectorFailures + 1);
+      this.collectorState = {...this.collectorState,
+        status:this.collectorHasLoaded?'degraded':'offline',active:false,ready:false,
+        lastErrorAt:new Date(this.now()).toISOString(),
+        lastError:controller.signal.aborted?'Collector is taking too long to respond.':
+          'Could not refresh the hosted collector; retained reports and archive are unchanged.'
+      };
+      this._emitCollector();
+    } finally {
+      clearTimeout(timeout);
+      if (this.collectorController === controller) {
+        this.collectorController = null;
+        const delay = this.collectorFailures
+          ? Math.min(COLLECTOR_MAX_RETRY_MS,COLLECTOR_INTERVAL_MS * (2 ** (this.collectorFailures - 1)))
+          : COLLECTOR_INTERVAL_MS;
+        this.collectorNextAt = this.now() + delay;
+        this._scheduleCollector(delay);
+      }
+    }
   }
 
   async _refresh() {
@@ -246,7 +541,7 @@ export class ReportedIncidentsAdapter {
       this._emitRequest();
       // A static snapshot often stays identical across successful downloads.
       // Keep the browser health fresh without needlessly rerendering the feed.
-      if (changed) this._emit('snapshot', payload);
+      if (changed) { this.latestArchive = payload; this._publishMerged(); }
       this._setConnection('live'); // Transport only; freshness is derived by the HUD.
       this._schedule(this.pollIntervalMs);
     } catch (error) {
